@@ -449,7 +449,7 @@ router.get('/:id/similar', auth, async (req, res) => {
 // GET /api/clothing — Get all user's clothes (with optional filters)
 router.get('/', auth, async (req, res) => {
   try {
-    let clothes = [];
+    let clothes = null;
     if (isDbConnected()) {
       try {
         const query = { userId: req.userId };
@@ -458,11 +458,11 @@ router.get('/', auth, async (req, res) => {
         if (req.query.occasion) query.occasion = req.query.occasion;
         clothes = await Clothing.find(query).sort({ createdAt: -1 }).maxTimeMS(2000);
       } catch (dbErr) {
-        clothes = [];
+        clothes = null;
       }
     }
 
-    if (!clothes || clothes.length === 0) {
+    if (clothes === null) {
       let list = getFallbackClothing();
       if (req.query.category) list = list.filter(c => c.category === req.query.category);
       if (req.query.season) list = list.filter(c => c.season && c.season.includes(req.query.season));

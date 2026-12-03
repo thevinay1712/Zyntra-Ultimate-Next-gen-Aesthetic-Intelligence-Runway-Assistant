@@ -10,6 +10,7 @@ import Recommend from './pages/Recommend';
 import Avatar from './pages/Avatar';
 import Navbar from './components/Navbar';
 import Toast from './components/Toast';
+import WelcomeOverlay from './components/WelcomeOverlay';
 import { ToastProvider } from './context/ToastContext';
 import './App.css';
 
@@ -26,7 +27,7 @@ function PublicRoute({ children }) {
 }
 
 function AppContent() {
-  const { user } = useAuth();
+  const { user, welcomeState, dismissWelcome } = useAuth();
   const location = useLocation();
   const isLandingPage = location.pathname === '/';
 
@@ -48,6 +49,13 @@ function AppContent() {
         <footer className="app-footer">
           © 2026 Zyntra. Built with ❤️ by Vinay Sinnur
         </footer>
+      )}
+      {welcomeState?.visible && (
+        <WelcomeOverlay
+          name={welcomeState.name}
+          fading={welcomeState.fading}
+          onDismiss={dismissWelcome}
+        />
       )}
       <Toast />
     </>

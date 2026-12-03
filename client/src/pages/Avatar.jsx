@@ -1,8 +1,17 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { useLocation } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { clothingAPI } from '../lib/api';
 import { useToast } from '../context/ToastContext';
+import {
+  smoothPoseLandmarks,
+  renderFittedGarments,
+  restorePersonForeground
+} from '../ar/garmentMeshEngine';
 import './Avatar.css';
+
+// Vertical Full-Body Mirror Resolution (2:3 portrait aspect ratio)
+const MIRROR_WIDTH = 720;
+const MIRROR_HEIGHT = 1080;
 
 // Helper to ensure MediaPipe scripts are loaded on window
 const ensureMediaPipeLoaded = () => {
@@ -40,244 +49,16 @@ const ensureMediaPipeLoaded = () => {
   });
 };
 
-/* ── Built-in High-Fashion Curated Presets for Instant Out-of-the-Box AR ── */
-const DEFAULT_PRESETS = {
-  tops: [
-    {
-      _id: 'preset_top_1',
-      name: 'Cyberpunk Neon Runner Tee',
-      category: 'tops',
-      color: { primary: '#00f0ff' },
-      imageUrl: '/models/preset_top_cyber.png',
-      isSvgData: true,
-      svgContent: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 500" width="100%" height="100%">
-        <defs>
-          <linearGradient id="gradTop1" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stop-color="#0d1117" />
-            <stop offset="50%" stop-color="#161b22" />
-            <stop offset="100%" stop-color="#090d13" />
-          </linearGradient>
-          <linearGradient id="neonGlow1" x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stop-color="#00f0ff" />
-            <stop offset="100%" stop-color="#7928ca" />
-          </linearGradient>
-        </defs>
-        <path d="M160,80 L210,120 L290,120 L340,80 L420,150 L380,220 L330,190 L330,440 L170,440 L170,190 L120,220 L80,150 Z" fill="url(#gradTop1)" stroke="url(#neonGlow1)" stroke-width="6" />
-        <path d="M210,120 Q250,150 290,120" fill="none" stroke="#00f0ff" stroke-width="4" />
-        <line x1="250" y1="180" x2="250" y2="340" stroke="url(#neonGlow1)" stroke-width="4" stroke-dasharray="8 6" />
-        <circle cx="250" cy="260" r="32" fill="none" stroke="#00f0ff" stroke-width="4" />
-        <text x="250" y="266" fill="#00f0ff" font-family="'Space Grotesk', sans-serif" font-size="16" font-weight="bold" text-anchor="middle" letter-spacing="2">ZYNTRA</text>
-      </svg>`
-    },
-    {
-      _id: 'preset_top_2',
-      name: 'Oversized Ivory Luxury Hoodie',
-      category: 'tops',
-      color: { primary: '#f3f4f6' },
-      imageUrl: '/models/preset_top_ivory.png',
-      isSvgData: true,
-      svgContent: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 500" width="100%" height="100%">
-        <defs>
-          <linearGradient id="gradTop2" x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stop-color="#ffffff" />
-            <stop offset="100%" stop-color="#e5e7eb" />
-          </linearGradient>
-        </defs>
-        <path d="M150,70 L200,110 L300,110 L350,70 L440,160 L390,230 L340,190 L340,440 L160,440 L160,190 L110,230 L60,160 Z" fill="url(#gradTop2)" stroke="#9ca3af" stroke-width="4" />
-        <path d="M200,110 C200,60 300,60 300,110 Z" fill="#e5e7eb" stroke="#9ca3af" stroke-width="3" />
-        <rect x="200" y="320" width="100" height="70" rx="16" fill="#f9fafb" stroke="#d1d5db" stroke-width="3" />
-        <text x="250" y="240" fill="#4b5563" font-family="'Cinzel', serif" font-size="15" font-weight="600" text-anchor="middle" letter-spacing="3">AESTHETIC STUDIO</text>
-      </svg>`
-    },
-    {
-      _id: 'preset_top_3',
-      name: 'Midnight Velvet Blazer',
-      category: 'tops',
-      color: { primary: '#4f46e5' },
-      imageUrl: '/models/preset_top_blazer.png',
-      isSvgData: true,
-      svgContent: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 500" width="100%" height="100%">
-        <defs>
-          <linearGradient id="gradBlazer" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stop-color="#1e1b4b" />
-            <stop offset="100%" stop-color="#312e81" />
-          </linearGradient>
-        </defs>
-        <path d="M160,80 L220,120 L280,120 L340,80 L430,160 L390,240 L340,200 L340,450 L160,450 L160,200 L110,240 L70,160 Z" fill="url(#gradBlazer)" stroke="#818cf8" stroke-width="5" />
-        <path d="M220,120 L260,280 L240,450" fill="none" stroke="#a5b4fc" stroke-width="3" />
-        <path d="M280,120 L240,280 L260,450" fill="none" stroke="#a5b4fc" stroke-width="3" />
-        <polygon points="220,120 250,220 220,240" fill="#3730a3" stroke="#818cf8" stroke-width="2" />
-        <polygon points="280,120 250,220 280,240" fill="#3730a3" stroke="#818cf8" stroke-width="2" />
-      </svg>`
-    }
-  ],
-  bottoms: [
-    {
-      _id: 'preset_bot_1',
-      name: 'Obsidian Wide-Leg Cargo Pants',
-      category: 'bottoms',
-      color: { primary: '#111827' },
-      imageUrl: '/models/preset_bot_cargo.png',
-      isSvgData: true,
-      svgContent: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 600" width="100%" height="100%">
-        <defs>
-          <linearGradient id="gradCargo" x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stop-color="#1f2937" />
-            <stop offset="100%" stop-color="#111827" />
-          </linearGradient>
-        </defs>
-        <path d="M160,20 L340,20 L360,300 L380,560 L280,560 L250,180 L220,560 L120,560 L140,300 Z" fill="url(#gradCargo)" stroke="#374151" stroke-width="5" />
-        <line x1="160" y1="60" x2="340" y2="60" stroke="#00f0ff" stroke-width="4" />
-        <rect x="130" y="240" width="40" height="60" rx="8" fill="#374151" stroke="#4b5563" stroke-width="2" />
-        <rect x="330" y="240" width="40" height="60" rx="8" fill="#374151" stroke="#4b5563" stroke-width="2" />
-      </svg>`
-    },
-    {
-      _id: 'preset_bot_2',
-      name: 'Classic Indigo Tailored Denim',
-      category: 'bottoms',
-      color: { primary: '#1e3a8a' },
-      imageUrl: '/models/preset_bot_denim.png',
-      isSvgData: true,
-      svgContent: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 600" width="100%" height="100%">
-        <defs>
-          <linearGradient id="gradDenim" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stop-color="#1e3a8a" />
-            <stop offset="100%" stop-color="#172554" />
-          </linearGradient>
-        </defs>
-        <path d="M170,20 L330,20 L350,280 L350,560 L280,560 L250,160 L220,560 L150,560 L150,280 Z" fill="url(#gradDenim)" stroke="#f59e0b" stroke-width="4" stroke-dasharray="10 4" />
-        <path d="M170,50 L330,50" stroke="#f59e0b" stroke-width="3" />
-        <path d="M190,90 Q210,130 230,90" fill="none" stroke="#f59e0b" stroke-width="2" />
-        <path d="M270,90 Q290,130 310,90" fill="none" stroke="#f59e0b" stroke-width="2" />
-      </svg>`
-    }
-  ],
-  accessories: [
-    {
-      _id: 'preset_acc_1',
-      name: 'Cyberpunk Aviator Neon Sunglasses',
-      category: 'glasses',
-      anchor: 'face',
-      color: { primary: '#00f0ff' },
-      isSvgData: true,
-      svgContent: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 200" width="100%" height="100%">
-        <defs>
-          <linearGradient id="lensGrad1" x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stop-color="#00f0ff" stop-opacity="0.85" />
-            <stop offset="100%" stop-color="#7928ca" stop-opacity="0.85" />
-          </linearGradient>
-          <linearGradient id="frameGrad1" x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stop-color="#fbbf24" />
-            <stop offset="100%" stop-color="#f59e0b" />
-          </linearGradient>
-        </defs>
-        <path d="M40,55 L460,55" stroke="url(#frameGrad1)" stroke-width="8" stroke-linecap="round"/>
-        <path d="M210,85 Q250,70 290,85" fill="none" stroke="url(#frameGrad1)" stroke-width="7" stroke-linecap="round"/>
-        <path d="M60,65 L200,65 C220,120 180,175 110,165 C65,160 45,120 60,65 Z" fill="url(#lensGrad1)" stroke="url(#frameGrad1)" stroke-width="8" />
-        <path d="M300,65 L440,65 C455,120 435,160 390,165 C320,175 280,120 300,65 Z" fill="url(#lensGrad1)" stroke="url(#frameGrad1)" stroke-width="8" />
-        <line x1="80" y1="80" x2="140" y2="80" stroke="#ffffff" stroke-width="3" stroke-linecap="round" opacity="0.8"/>
-        <line x1="320" y1="80" x2="380" y2="80" stroke="#ffffff" stroke-width="3" stroke-linecap="round" opacity="0.8"/>
-        <circle cx="45" cy="55" r="7" fill="#fbbf24" />
-        <circle cx="455" cy="55" r="7" fill="#fbbf24" />
-      </svg>`
-    },
-    {
-      _id: 'preset_acc_2',
-      name: 'Matrix Dark Stealth Sunglasses',
-      category: 'glasses',
-      anchor: 'face',
-      color: { primary: '#10b981' },
-      isSvgData: true,
-      svgContent: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 200" width="100%" height="100%">
-        <defs>
-          <linearGradient id="stealthGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stop-color="#0f172a" />
-            <stop offset="100%" stop-color="#020617" />
-          </linearGradient>
-        </defs>
-        <path d="M200,100 L300,100" stroke="#334155" stroke-width="6" />
-        <ellipse cx="130" cy="100" rx="85" ry="38" fill="url(#stealthGrad)" stroke="#10b981" stroke-width="4" />
-        <ellipse cx="370" cy="100" rx="85" ry="38" fill="url(#stealthGrad)" stroke="#10b981" stroke-width="4" />
-        <path d="M50,100 Q130,135 210,100" fill="none" stroke="#10b981" stroke-width="3" opacity="0.7"/>
-        <path d="M290,100 Q370,135 450,100" fill="none" stroke="#10b981" stroke-width="3" opacity="0.7"/>
-      </svg>`
-    },
-    {
-      _id: 'preset_acc_3',
-      name: 'Obsidian Streetwear Snapback Cap',
-      category: 'headwear',
-      anchor: 'head',
-      color: { primary: '#1e293b' },
-      isSvgData: true,
-      svgContent: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 300" width="100%" height="100%">
-        <defs>
-          <linearGradient id="capDomeGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stop-color="#334155" />
-            <stop offset="100%" stop-color="#0f172a" />
-          </linearGradient>
-          <linearGradient id="visorGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stop-color="#0f172a" />
-            <stop offset="100%" stop-color="#020617" />
-          </linearGradient>
-        </defs>
-        <path d="M80,220 C80,60 420,60 420,220 Z" fill="url(#capDomeGrad)" stroke="#475569" stroke-width="5" />
-        <path d="M250,60 L250,220" stroke="#475569" stroke-width="3" stroke-dasharray="6 4" />
-        <ellipse cx="250" cy="60" rx="14" ry="7" fill="#00f0ff" stroke="#ffffff" stroke-width="2" />
-        <path d="M50,215 C100,265 400,265 450,215 C410,210 90,210 50,215 Z" fill="url(#visorGrad)" stroke="#00f0ff" stroke-width="4" />
-        <rect x="210" y="140" width="80" height="35" rx="6" fill="#00f0ff" opacity="0.9" />
-        <text x="250" y="163" fill="#0f172a" font-family="'Space Grotesk', sans-serif" font-size="14" font-weight="900" text-anchor="middle" letter-spacing="2">ZYNTRA</text>
-      </svg>`
-    },
-    {
-      _id: 'preset_acc_4',
-      name: '18K Gold Chronograph Watch',
-      category: 'wrist',
-      anchor: 'wrist',
-      color: { primary: '#f59e0b' },
-      isSvgData: true,
-      svgContent: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300" width="100%" height="100%">
-        <defs>
-          <linearGradient id="goldCase" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stop-color="#fde68a" />
-            <stop offset="50%" stop-color="#f59e0b" />
-            <stop offset="100%" stop-color="#b45309" />
-          </linearGradient>
-          <radialGradient id="dialFace" cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stop-color="#1e293b" />
-            <stop offset="100%" stop-color="#020617" />
-          </radialGradient>
-        </defs>
-        <rect x="110" y="10" width="80" height="280" rx="12" fill="url(#goldCase)" stroke="#78350f" stroke-width="3" />
-        <circle cx="150" cy="150" r="75" fill="url(#goldCase)" stroke="#78350f" stroke-width="4" />
-        <circle cx="150" cy="150" r="58" fill="url(#dialFace)" stroke="#f59e0b" stroke-width="2" />
-        <line x1="150" y1="150" x2="150" y2="110" stroke="#fef08a" stroke-width="3.5" stroke-linecap="round" />
-        <line x1="150" y1="150" x2="180" y2="160" stroke="#fef08a" stroke-width="3" stroke-linecap="round" />
-        <circle cx="150" cy="150" r="4" fill="#ef4444" />
-      </svg>`
-    },
-    {
-      _id: 'preset_acc_5',
-      name: 'Miami Cuban Link Gold Chain',
-      category: 'neck',
-      anchor: 'neck',
-      color: { primary: '#eab308' },
-      isSvgData: true,
-      svgContent: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 300" width="100%" height="100%">
-        <defs>
-          <linearGradient id="chainGold" x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stop-color="#fbbf24" />
-            <stop offset="50%" stop-color="#fef08a" />
-            <stop offset="100%" stop-color="#d97706" />
-          </linearGradient>
-        </defs>
-        <path d="M120,40 Q250,260 380,40" fill="none" stroke="url(#chainGold)" stroke-width="16" stroke-linecap="round" stroke-dasharray="18 10" />
-        <path d="M160,40 Q250,210 340,40" fill="none" stroke="url(#chainGold)" stroke-width="10" stroke-linecap="round" stroke-dasharray="14 8" />
-        <polygon points="250,225 270,250 250,275 230,250" fill="#00f0ff" stroke="#ffffff" stroke-width="2" />
-        <circle cx="250" cy="250" r="4" fill="#ffffff" />
-      </svg>`
-    }
-  ]
+// Infer AR body anchor for user-uploaded accessories
+const resolveAccessoryAnchor = (item) => {
+  if (!item) return 'neck';
+  if (['glasses', 'headwear', 'wrist', 'neck'].includes(item.anchor)) return item.anchor;
+  if (['glasses', 'headwear', 'wrist', 'neck'].includes(item.category)) return item.category;
+  const text = `${item.subcategory || ''} ${item.name || ''}`.toLowerCase();
+  if (/glass|sunglass|shade|spec|goggle/.test(text)) return 'glasses';
+  if (/cap|hat|beanie|crown|head/.test(text)) return 'headwear';
+  if (/watch|bracelet|wrist|bangle|band/.test(text)) return 'wrist';
+  return 'neck';
 };
 
 export default function Avatar({ initialOutfit = null }) {
@@ -287,26 +68,19 @@ export default function Avatar({ initialOutfit = null }) {
   // Active Main Tab: 'magic_mirror' (AR Idea 1) | 'room_scale_ar' (AR Idea 3)
   const [activeTab, setActiveTab] = useState('magic_mirror');
 
-  // Wardrobe Items from API + Built-in Presets
+  // Wardrobe Items from user's closet
   const [userItems, setUserItems] = useState([]);
-  const [selectedTop, setSelectedTop] = useState(DEFAULT_PRESETS.tops[0]);
-  const [selectedBottom, setSelectedBottom] = useState(DEFAULT_PRESETS.bottoms[0]);
-  const [selectedAccessory, setSelectedAccessory] = useState(DEFAULT_PRESETS.accessories[0]);
+  const [selectedTop, setSelectedTop] = useState(null);
+  const [selectedBottom, setSelectedBottom] = useState(null);
+  const [selectedAccessory, setSelectedAccessory] = useState(null);
 
   // AR Mirror Controls
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraFacing, setCameraFacing] = useState('user'); // 'user' | 'environment'
   const [cameraLoading, setCameraLoading] = useState(false);
-  const [isDemoMode, setIsDemoMode] = useState(false);
 
   // AR Visual Adjustments
-  const [showSkeleton, setShowSkeleton] = useState(true);
-  const [garmentScale, setGarmentScale] = useState(1.0);
-  const [verticalOffset, setVerticalOffset] = useState(0);
-  const [garmentOpacity, setGarmentOpacity] = useState(0.95);
-  const [accessoryScale, setAccessoryScale] = useState(1.0);
-  const [accessoryVerticalOffset, setAccessoryVerticalOffset] = useState(0);
-  const [blendMode, setBlendMode] = useState('source-over'); // 'source-over' | 'multiply'
+  const [showSkeleton, setShowSkeleton] = useState(false);
 
   // Live AR Telemetry Stats
   const [fps, setFps] = useState(60);
@@ -325,15 +99,17 @@ export default function Avatar({ initialOutfit = null }) {
   // References
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
+  const sourceCanvasRef = useRef(null);
   const cameraInstanceRef = useRef(null);
+  const cameraRunningRef = useRef(false);
   const poseInstanceRef = useRef(null);
   const frameCountRef = useRef(0);
   const lastFpsTimeRef = useRef(0);
   const animationFrameRef = useRef(null);
   const cachedImagesRef = useRef({});
   const onPoseResultsRef = useRef(null);
-  const isDemoModeRef = useRef(false);
   const cameraFacingRef = useRef('user');
+  const smoothedLandmarksRef = useRef(null);
 
   // ── Auto-sync LAN IP & Mobile QR Auth Handoff ──
   useEffect(() => {
@@ -372,14 +148,17 @@ export default function Avatar({ initialOutfit = null }) {
         if (outfitToUse) {
           if (outfitToUse.top) setSelectedTop(outfitToUse.top);
           if (outfitToUse.bottom) setSelectedBottom(outfitToUse.bottom);
+          if (outfitToUse.accessory) setSelectedAccessory(outfitToUse.accessory);
         } else if (items.length > 0) {
           const tops = items.filter(i => i && (i.category === 'tops' || i.category === 'outerwear' || i.category === 'dresses'));
           const bottoms = items.filter(i => i && i.category === 'bottoms');
+          const accessories = items.filter(i => i && i.category === 'accessories');
           if (tops.length > 0) setSelectedTop(tops[0]);
           if (bottoms.length > 0) setSelectedBottom(bottoms[0]);
+          if (accessories.length > 0) setSelectedAccessory(accessories[0]);
         }
       } catch (err) {
-        console.warn('Could not load user wardrobe, falling back to runway presets:', err);
+        console.warn('Could not load user wardrobe:', err);
       }
     })();
   }, [initialOutfit, location.state]);
@@ -432,36 +211,17 @@ export default function Avatar({ initialOutfit = null }) {
     const height = canvas.height;
 
     ctx.save();
-    // Clear overlay canvas so the live <video> element shines through underneath
     ctx.clearRect(0, 0, width, height);
 
-    // In Demo Simulator Mode, draw the virtual runway stage behind the landmarks & garments
-    if (isDemoModeRef.current) {
-      const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
-      bgGrad.addColorStop(0, '#0a0d17');
-      bgGrad.addColorStop(0.5, '#121829');
-      bgGrad.addColorStop(1, '#05070c');
-      ctx.fillStyle = bgGrad;
-      ctx.fillRect(0, 0, width, height);
-
-      ctx.fillStyle = 'rgba(0, 240, 255, 0.04)';
-      ctx.beginPath();
-      ctx.ellipse(width / 2, height * 0.95, 380, 80, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.strokeStyle = 'rgba(0, 240, 255, 0.2)';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(width * 0.15, height);
-      ctx.lineTo(width * 0.35, height * 0.4);
-      ctx.moveTo(width * 0.85, height);
-      ctx.lineTo(width * 0.65, height * 0.4);
-      ctx.stroke();
+    // Draw the exact synchronized portrait camera frame
+    if (sourceCanvasRef.current) {
+      ctx.drawImage(sourceCanvasRef.current, 0, 0, width, height);
     }
 
-    const landmarks = results.poseLandmarks;
+    const rawLandmarks = results.poseLandmarks;
 
-    if (!landmarks || landmarks.length === 0) {
+    if (!rawLandmarks || rawLandmarks.length === 0) {
+      smoothedLandmarksRef.current = null;
       // Display Searching HUD
       ctx.fillStyle = 'rgba(12, 16, 26, 0.75)';
       ctx.fillRect(20, 20, 270, 48);
@@ -477,6 +237,9 @@ export default function Avatar({ initialOutfit = null }) {
       return;
     }
 
+    const landmarks = smoothPoseLandmarks(rawLandmarks, smoothedLandmarksRef.current);
+    smoothedLandmarksRef.current = landmarks;
+
     // Landmark visibility for confidence score
     const avgScore = (
       (landmarks[11].visibility || 0.95) +
@@ -485,10 +248,9 @@ export default function Avatar({ initialOutfit = null }) {
       (landmarks[24].visibility || 0.95)
     ) / 4;
 
-    // Mirror X in selfie mode or demo mode, keep unmirrored in rear camera mode
-    const shouldMirrorX = isDemoModeRef.current || cameraFacingRef.current === 'user';
+    // Frame-locked sourceCanvas is already mirrored cleanly in front-camera mode
     const getPt = (idx) => ({
-      x: (shouldMirrorX ? (1 - landmarks[idx].x) : landmarks[idx].x) * width,
+      x: landmarks[idx].x * width,
       y: landmarks[idx].y * height,
       z: landmarks[idx].z || 0,
       v: landmarks[idx].visibility || 0
@@ -512,9 +274,11 @@ export default function Avatar({ initialOutfit = null }) {
     const lEar      = getPt(7);
     const rEar      = getPt(8);
 
-    // Compute key structural metrics
-    const shoulderDx = rShoulder.x - lShoulder.x;
-    const shoulderDy = rShoulder.y - lShoulder.y;
+    // Compute key structural metrics (screen-ordered so angles stay upright)
+    const sLeftSh = lShoulder.x <= rShoulder.x ? lShoulder : rShoulder;
+    const sRightSh = lShoulder.x <= rShoulder.x ? rShoulder : lShoulder;
+    const shoulderDx = sRightSh.x - sLeftSh.x;
+    const shoulderDy = sRightSh.y - sLeftSh.y;
     const shoulderWidth = Math.hypot(shoulderDx, shoulderDy);
     const shoulderCenter = { x: (lShoulder.x + rShoulder.x) / 2, y: (lShoulder.y + rShoulder.y) / 2 };
     const hipCenter = { x: (lHip.x + rHip.x) / 2, y: (lHip.y + rHip.y) / 2 };
@@ -524,117 +288,71 @@ export default function Avatar({ initialOutfit = null }) {
     const hipDx = rHip.x - lHip.x;
     const hipDy = rHip.y - lHip.y;
     const hipWidth = Math.hypot(hipDx, hipDy);
-    const hipAngle = Math.atan2(hipDy, hipDx);
 
-    // ── 1. Render Virtual Garments & Accessories ──
-    ctx.globalCompositeOperation = blendMode;
+    const pts = {
+      nose, lEye, rEye, lEar, rEar,
+      lShoulder, rShoulder, lElbow, rElbow, lWrist, rWrist,
+      lHip, rHip, lKnee, rKnee, lAnkle, rAnkle,
+      shoulderCenter, hipCenter, shoulderWidth, hipWidth, torsoHeight,
+      hasSegmentationMask: Boolean(results.segmentationMask),
+    };
 
-    // A) Render BOTTOM (Pants / Jeans) first
-    if (selectedBottom) {
-      const botImg = getLoadedImage(selectedBottom);
-      if (botImg && botImg.complete && botImg.naturalWidth > 0) {
-        const botW = (hipWidth || shoulderWidth * 0.9) * 1.7 * garmentScale;
-        const botH = (torsoHeight * 1.7) * garmentScale;
-        const botCenter = {
-          x: hipCenter.x,
-          y: hipCenter.y + botH * 0.38 + verticalOffset
-        };
+    // ── 1. Render 2.5D Articulated Mesh-Warped Garments (Bottoms + Tops) ──
+    const botImg = selectedBottom ? getLoadedImage(selectedBottom) : null;
+    const topImg = selectedTop ? getLoadedImage(selectedTop) : null;
+    renderFittedGarments(ctx, width, height, pts, botImg, topImg, false);
 
-        ctx.save();
-        ctx.globalAlpha = garmentOpacity;
-        ctx.translate(botCenter.x, botCenter.y);
-        ctx.rotate(hipAngle);
-
-        ctx.shadowColor = 'rgba(0,0,0,0.5)';
-        ctx.shadowBlur = 15;
-        ctx.shadowOffsetY = 8;
-
-        ctx.drawImage(botImg, -botW / 2, -botH / 2, botW, botH);
-        ctx.restore();
-      }
+    // Composite true chin & raised foreground hands over garments cleanly using segmentationMask
+    if (results.segmentationMask && sourceCanvasRef.current) {
+      restorePersonForeground(ctx, width, height, sourceCanvasRef.current, results.segmentationMask, pts);
     }
 
-    // B) Render TOP (Shirt / Tee / Jacket)
-    if (selectedTop) {
-      const topImg = getLoadedImage(selectedTop);
-      if (topImg && topImg.complete && topImg.naturalWidth > 0) {
-        const topW = shoulderWidth * 1.85 * garmentScale;
-        const topH = torsoHeight * 1.45 * garmentScale;
-        const topCenter = {
-          x: shoulderCenter.x + (hipCenter.x - shoulderCenter.x) * 0.38,
-          y: shoulderCenter.y + (hipCenter.y - shoulderCenter.y) * 0.38 + verticalOffset
-        };
-
-        ctx.save();
-        ctx.globalAlpha = garmentOpacity;
-        ctx.translate(topCenter.x, topCenter.y);
-        ctx.rotate(torsoAngle);
-
-        ctx.shadowColor = 'rgba(0,0,0,0.5)';
-        ctx.shadowBlur = 18;
-        ctx.shadowOffsetY = 6;
-
-        ctx.drawImage(topImg, -topW / 2, -topH / 2, topW, topH);
-        ctx.restore();
-      }
-    }
-
-    // C) Render AR ACCESSORIES (Glasses, Snapback Cap, Watch, Chain)
+    // ── 2. Render 3D Yaw-Aware AR Accessories (Glasses, Headwear, Watch, Chain) ──
     if (selectedAccessory) {
       const accImg = getLoadedImage(selectedAccessory);
       if (accImg && accImg.complete && accImg.naturalWidth > 0) {
         ctx.save();
-        ctx.globalAlpha = garmentOpacity;
-        ctx.shadowColor = 'rgba(0,0,0,0.6)';
+        ctx.globalAlpha = 0.96;
+        ctx.shadowColor = 'rgba(0,0,0,0.55)';
         ctx.shadowBlur = 14;
 
-        const cat = selectedAccessory.category;
-        const eyeDx = rEye.x - lEye.x;
-        const eyeDy = rEye.y - lEye.y;
+        const cat = resolveAccessoryAnchor(selectedAccessory);
+        const sLeftEye = lEye.x <= rEye.x ? lEye : rEye;
+        const sRightEye = lEye.x <= rEye.x ? rEye : lEye;
+        const eyeDx = sRightEye.x - sLeftEye.x;
+        const eyeDy = sRightEye.y - sLeftEye.y;
         const eyeDist = Math.max(Math.hypot(eyeDx, eyeDy), shoulderWidth * 0.22, 35);
         const headAngle = Math.atan2(eyeDy, eyeDx);
         const eyeCenter = { x: (lEye.x + rEye.x) / 2, y: (lEye.y + rEye.y) / 2 };
+        const earMidX = (lEar.x + rEar.x) * 0.5;
+        const earDist = Math.max(Math.abs(rEar.x - lEar.x), eyeDist * 1.8);
+        const yawRatio = Math.max(-0.6, Math.min(0.6, (nose.x - earMidX) / (earDist * 0.5)));
+        const yawScaleX = Math.max(0.6, 1 - Math.abs(yawRatio) * 0.35);
 
         if (cat === 'glasses') {
-          // Aviator / Sunglasses anchored directly to the eye center and nose bridge
-          const glassW = eyeDist * 2.65 * accessoryScale;
-          const glassH = glassW * 0.42;
-          const glassCenter = {
-            x: eyeCenter.x,
-            y: eyeCenter.y + accessoryVerticalOffset
-          };
-
-          ctx.translate(glassCenter.x, glassCenter.y);
+          const glassW = eyeDist * 2.55 * yawScaleX;
+          const glassH = (eyeDist * 2.55) * 0.42;
+          ctx.translate(eyeCenter.x + yawRatio * eyeDist * 0.15, eyeCenter.y);
           ctx.rotate(headAngle);
           ctx.drawImage(accImg, -glassW / 2, -glassH / 2, glassW, glassH);
         } else if (cat === 'headwear') {
-          // Snapback Cap / Beanie anchored above forehead
-          const capW = eyeDist * 3.4 * accessoryScale;
-          const capH = capW * 0.62;
-          const capCenter = {
-            x: eyeCenter.x,
-            y: eyeCenter.y - eyeDist * 0.95 + accessoryVerticalOffset
-          };
-
-          ctx.translate(capCenter.x, capCenter.y);
+          const capW = eyeDist * 3.3 * yawScaleX;
+          const capH = (eyeDist * 3.3) * 0.62;
+          ctx.translate(eyeCenter.x + yawRatio * eyeDist * 0.2, eyeCenter.y - eyeDist * 0.95);
           ctx.rotate(headAngle);
           ctx.drawImage(accImg, -capW / 2, -capH / 2, capW, capH);
         } else if (cat === 'wrist') {
-          // Chronograph Watch anchored to left wrist (15) and oriented with forearm (13->15)
           const armDx = lWrist.x - lElbow.x;
           const armDy = lWrist.y - lElbow.y;
           const armAngle = Math.atan2(armDy, armDx);
-          const watchSize = Math.max(shoulderWidth * 0.35, 65) * accessoryScale;
-
-          ctx.translate(lWrist.x, lWrist.y + accessoryVerticalOffset);
+          const watchSize = Math.max(shoulderWidth * 0.28, 52);
+          ctx.translate(lWrist.x, lWrist.y);
           ctx.rotate(armAngle);
           ctx.drawImage(accImg, -watchSize / 2, -watchSize / 2, watchSize, watchSize);
         } else if (cat === 'neck') {
-          // Cuban Link Chain draped across collarbones
-          const neckW = shoulderWidth * 0.9 * accessoryScale;
-          const neckH = neckW * 0.65;
-
-          ctx.translate(shoulderCenter.x, shoulderCenter.y + accessoryVerticalOffset);
+          const neckW = shoulderWidth * 0.55;
+          const neckH = neckW * 0.55;
+          ctx.translate(shoulderCenter.x, shoulderCenter.y + shoulderWidth * 0.08);
           ctx.rotate(torsoAngle);
           ctx.drawImage(accImg, -neckW / 2, -neckH / 2, neckW, neckH);
         }
@@ -722,9 +440,9 @@ export default function Avatar({ initialOutfit = null }) {
 
     ctx.restore();
     ctx.restore();
-  }, [selectedTop, selectedBottom, selectedAccessory, showSkeleton, garmentScale, verticalOffset, garmentOpacity, accessoryScale, accessoryVerticalOffset, blendMode, fps, getLoadedImage]);
+  }, [selectedTop, selectedBottom, selectedAccessory, showSkeleton, fps, getLoadedImage]);
 
-  // Keep latest callback in ref so camera/demo loops always see garment & slider changes
+  // Keep latest callback in ref so camera loop always sees garment & setting changes
   useEffect(() => {
     onPoseResultsRef.current = onPoseResults;
   }, [onPoseResults]);
@@ -733,7 +451,6 @@ export default function Avatar({ initialOutfit = null }) {
   const startCamera = async (facingOverride = null) => {
     const activeFacing = facingOverride || cameraFacing;
     cameraFacingRef.current = activeFacing;
-    isDemoModeRef.current = false;
     setCameraLoading(true);
     try {
       const videoElement = videoRef.current;
@@ -753,7 +470,8 @@ export default function Avatar({ initialOutfit = null }) {
       pose.setOptions({
         modelComplexity: 1,
         smoothLandmarks: true,
-        enableSegmentation: false,
+        enableSegmentation: true,
+        smoothSegmentation: true,
         minDetectionConfidence: 0.5,
         minTrackingConfidence: 0.5
       });
@@ -790,44 +508,89 @@ export default function Avatar({ initialOutfit = null }) {
       videoElement.srcObject = stream;
       await videoElement.play();
 
-      // Ensure canvas matches video resolution
-      const vWidth = videoElement.videoWidth || 1280;
-      const vHeight = videoElement.videoHeight || 720;
-      canvasElement.width = vWidth;
-      canvasElement.height = vHeight;
+      // Lock display canvas + offscreen crop source canvas to vertical 2:3 portrait mirror resolution
+      canvasElement.width = MIRROR_WIDTH;
+      canvasElement.height = MIRROR_HEIGHT;
 
-      // 3. Process Frames with Camera Utility
-      const CameraConstructor = window.Camera;
-      if (!CameraConstructor) {
-        throw new Error('MediaPipe Camera could not be loaded.');
+      if (!sourceCanvasRef.current) {
+        sourceCanvasRef.current = document.createElement('canvas');
       }
-      const camera = new CameraConstructor(videoElement, {
-        onFrame: async () => {
-          if (videoRef.current && poseInstanceRef.current) {
-            await poseInstanceRef.current.send({ image: videoRef.current });
-          }
-        },
-        width: 1280,
-        height: 720
-      });
+      sourceCanvasRef.current.width = MIRROR_WIDTH;
+      sourceCanvasRef.current.height = MIRROR_HEIGHT;
 
-      await camera.start();
-      cameraInstanceRef.current = camera;
+      // 3. Center-crop live stream (landscape desktop or portrait mobile) & pump synchronized frames to MediaPipe Pose
+      cameraRunningRef.current = true;
+      let processingFrame = false;
+
+      const pumpPortraitFrame = async () => {
+        if (!cameraRunningRef.current) return;
+
+        if (!processingFrame && videoRef.current && poseInstanceRef.current) {
+          const v = videoRef.current;
+          if (v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0) {
+            processingFrame = true;
+            try {
+              const srcCanvas = sourceCanvasRef.current;
+              const sCtx = srcCanvas.getContext('2d');
+              const targetAspect = MIRROR_WIDTH / MIRROR_HEIGHT;
+              const srcAspect = v.videoWidth / v.videoHeight;
+
+              let sx = 0;
+              let sy = 0;
+              let sw = v.videoWidth;
+              let sh = v.videoHeight;
+
+              if (srcAspect > targetAspect) {
+                sw = v.videoHeight * targetAspect;
+                sx = (v.videoWidth - sw) * 0.5;
+              } else {
+                sh = v.videoWidth / targetAspect;
+                sy = (v.videoHeight - sh) * 0.5;
+              }
+
+              sCtx.save();
+              sCtx.clearRect(0, 0, MIRROR_WIDTH, MIRROR_HEIGHT);
+              if (cameraFacingRef.current === 'user') {
+                sCtx.translate(MIRROR_WIDTH, 0);
+                sCtx.scale(-1, 1);
+              }
+              sCtx.drawImage(v, sx, sy, sw, sh, 0, 0, MIRROR_WIDTH, MIRROR_HEIGHT);
+              sCtx.restore();
+
+              await poseInstanceRef.current.send({ image: srcCanvas });
+            } catch {
+              // Ignore transient frame errors during camera shutdown/switch
+            } finally {
+              processingFrame = false;
+            }
+          }
+        }
+
+        if (cameraRunningRef.current) {
+          animationFrameRef.current = requestAnimationFrame(pumpPortraitFrame);
+        }
+      };
+
+      cameraInstanceRef.current = {
+        stop: () => {
+          cameraRunningRef.current = false;
+        }
+      };
+      animationFrameRef.current = requestAnimationFrame(pumpPortraitFrame);
       setCameraActive(true);
-      setIsDemoMode(false);
-      success('Live WebAR Runway Mirror activated!');
+      success('Live Vertical AR Runway Mirror activated!');
     } catch (err) {
       console.error('Camera or Pose initialization failed:', err);
-      toastError(`Camera error: ${err.message}. Starting Demo Simulator Mode...`);
-      startDemoMode();
+      toastError(`Camera error: ${err.message}`);
     } finally {
       setCameraLoading(false);
     }
   };
 
   const stopCamera = () => {
+    cameraRunningRef.current = false;
     if (cameraInstanceRef.current) {
-      try { cameraInstanceRef.current.stop(); } catch (e) {}
+      try { cameraInstanceRef.current.stop(); } catch { /* ignore stop errors */ }
       cameraInstanceRef.current = null;
     }
     if (videoRef.current && videoRef.current.srcObject) {
@@ -839,9 +602,8 @@ export default function Avatar({ initialOutfit = null }) {
       cancelAnimationFrame(animationFrameRef.current);
       animationFrameRef.current = null;
     }
-    isDemoModeRef.current = false;
+    smoothedLandmarksRef.current = null;
     setCameraActive(false);
-    setIsDemoMode(false);
   };
 
   // ── Switch Front / Back Camera ──
@@ -852,63 +614,6 @@ export default function Avatar({ initialOutfit = null }) {
     setTimeout(() => {
       startCamera(nextFacing);
     }, 400);
-  };
-
-  // ── Demo Simulator Mode (Generates Virtual Runway Avatar for Testing Without Webcam) ──
-  const startDemoMode = () => {
-    stopCamera();
-    isDemoModeRef.current = true;
-    setIsDemoMode(true);
-    setCameraActive(true);
-
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    canvas.width = 1280;
-    canvas.height = 720;
-
-    let tick = 0;
-    const renderLoop = () => {
-      if (!isDemoModeRef.current) return;
-      tick += 0.04;
-      const sway = Math.sin(tick) * 0.08;
-      const breathe = Math.sin(tick * 1.5) * 0.015;
-
-      // Synthetic pose landmarks simulating a runway model walking/breathing
-      const syntheticResults = {
-        poseLandmarks: [
-          { x: 0.5 + sway * 0.5, y: 0.18 + breathe, z: 0, visibility: 0.99 },   // 0: Nose
-          { x: 0.52 + sway * 0.5, y: 0.16 + breathe, z: 0, visibility: 0.99 },  // 1: L Eye Inner
-          { x: 0.54 + sway * 0.5, y: 0.16 + breathe, z: 0, visibility: 0.99 },  // 2: L Eye
-          { x: 0.56 + sway * 0.5, y: 0.16 + breathe, z: 0, visibility: 0.99 },  // 3: L Eye Outer
-          { x: 0.48 + sway * 0.5, y: 0.16 + breathe, z: 0, visibility: 0.99 },  // 4: R Eye Inner
-          { x: 0.46 + sway * 0.5, y: 0.16 + breathe, z: 0, visibility: 0.99 },  // 5: R Eye
-          { x: 0.44 + sway * 0.5, y: 0.16 + breathe, z: 0, visibility: 0.99 },  // 6: R Eye Outer
-          { x: 0.58 + sway * 0.5, y: 0.17 + breathe, z: 0, visibility: 0.99 },  // 7: L Ear
-          { x: 0.42 + sway * 0.5, y: 0.17 + breathe, z: 0, visibility: 0.99 },  // 8: R Ear
-          { x: 0.52 + sway * 0.5, y: 0.22, z: 0, visibility: 0.95 },            // 9: Mouth Left
-          { x: 0.48 + sway * 0.5, y: 0.22, z: 0, visibility: 0.95 },            // 10: Mouth Right
-          { x: 0.62 + sway, y: 0.28 + breathe, z: -0.05, visibility: 0.98 }, // 11: L Shoulder
-          { x: 0.38 + sway, y: 0.28 + breathe, z: 0.05, visibility: 0.98 },  // 12: R Shoulder
-          { x: 0.68 + sway, y: 0.44, z: 0, visibility: 0.95 },               // 13: L Elbow
-          { x: 0.32 + sway, y: 0.44, z: 0, visibility: 0.95 },               // 14: R Elbow
-          { x: 0.72 + sway, y: 0.58, z: 0, visibility: 0.92 },               // 15: L Wrist
-          { x: 0.28 + sway, y: 0.58, z: 0, visibility: 0.92 },               // 16: R Wrist
-          ...Array(6).fill({ x: 0.5, y: 0.4, visibility: 0.5 }),
-          { x: 0.58 + sway * 0.8, y: 0.58 + breathe, z: 0, visibility: 0.98 },// 23: L Hip
-          { x: 0.42 + sway * 0.8, y: 0.58 + breathe, z: 0, visibility: 0.98 },// 24: R Hip
-          { x: 0.60 + Math.sin(tick * 2) * 0.03, y: 0.78, z: 0, visibility: 0.95 }, // 25: L Knee
-          { x: 0.40 - Math.sin(tick * 2) * 0.03, y: 0.78, z: 0, visibility: 0.95 }, // 26: R Knee
-          { x: 0.61, y: 0.94, z: 0, visibility: 0.92 },                      // 27: L Ankle
-          { x: 0.39, y: 0.94, z: 0, visibility: 0.92 },                      // 28: R Ankle
-          ...Array(4).fill({ x: 0.5, y: 0.9, visibility: 0.5 })
-        ]
-      };
-
-      onPoseResultsRef.current?.(syntheticResults);
-      animationFrameRef.current = requestAnimationFrame(renderLoop);
-    };
-
-    renderLoop();
   };
 
   // Cleanup on unmount
@@ -928,18 +633,7 @@ export default function Avatar({ initialOutfit = null }) {
     exportCanvas.height = canvas.height;
     const ctx = exportCanvas.getContext('2d');
 
-    // Draw video feed if live camera
-    if (videoRef.current && cameraActive && !isDemoMode) {
-      ctx.save();
-      if (cameraFacing === 'user') {
-        ctx.translate(exportCanvas.width, 0);
-        ctx.scale(-1, 1);
-      }
-      ctx.drawImage(videoRef.current, 0, 0, exportCanvas.width, exportCanvas.height);
-      ctx.restore();
-    }
-
-    // Draw AR canvas overlay on top
+    // Main canvas already contains the frame-locked vertical video feed + fitted 2.5D garments
     ctx.drawImage(canvas, 0, 0);
 
     // Add futuristic watermark badge
@@ -947,17 +641,17 @@ export default function Avatar({ initialOutfit = null }) {
     ctx.strokeStyle = '#00f0ff';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.roundRect(canvas.width - 340, canvas.height - 85, 310, 65, 12);
+    ctx.roundRect(canvas.width - 330, canvas.height - 82, 305, 62, 12);
     ctx.fill();
     ctx.stroke();
 
     ctx.font = '700 13px "Space Grotesk", sans-serif';
     ctx.fillStyle = '#00f0ff';
-    ctx.fillText('ZYNTRA AR RUNWAY STUDIO', canvas.width - 320, canvas.height - 52);
+    ctx.fillText('ZYNTRA AR RUNWAY STUDIO', canvas.width - 310, canvas.height - 50);
 
     ctx.font = '500 10px monospace';
     ctx.fillStyle = '#94a3b8';
-    ctx.fillText('AUGMENTED & VIRTUAL REALITY LAB • 2026', canvas.width - 320, canvas.height - 34);
+    ctx.fillText('AUGMENTED & VIRTUAL REALITY LAB • 2026', canvas.width - 310, canvas.height - 32);
 
     const dataUrl = exportCanvas.toDataURL('image/png');
     const a = document.createElement('a');
@@ -977,24 +671,29 @@ export default function Avatar({ initialOutfit = null }) {
   const mobileArUrl = `${effectiveProtocol}//${mobileIp}${portStr}/avatar${userToken ? `?auth_token=${encodeURIComponent(userToken)}` : ''}`;
 
   return (
-    <div className="ar-studio-page container">
-      {/* ── Header ── */}
-      <header className="ar-studio-header">
-        <div className="ar-header-left">
-          <div className="ar-badge-pill">
-            <span className="live-dot" />
-            <span>VR & AR Spatial Intelligence</span>
+    <div className="main-content" id="avatar-page">
+      <div className="ar-studio-page container">
+        {/* ── Header ── */}
+        <header className="ar-studio-header animate-fade-in">
+          <div className="ar-header-top">
+            <div className="ar-header-left">
+              <div className="ar-title-wrap">
+                <h1 className="ar-title font-heading">
+                  Zyntra <span className="gradient-text">AR Studio</span>
+                </h1>
+                <div className="ar-badge-pill">
+                  <span className="live-dot" />
+                  <span>VR & AR Spatial Intelligence</span>
+                </div>
+              </div>
+              <p className="ar-subtitle">
+                Experience next-generation fashion through real-time markerless WebAR body tracking and room-scale spatial holograms.
+              </p>
+            </div>
           </div>
-          <h1 className="ar-title font-heading">
-            Zyntra <span className="gradient-text">AR Studio</span>
-          </h1>
-          <p className="ar-subtitle">
-            Experience next-generation fashion through real-time markerless WebAR body tracking and room-scale spatial holograms.
-          </p>
-        </div>
 
-        {/* ── Mode Switcher Tabs ── */}
-        <div className="ar-tabs-nav">
+          {/* ── Mode Switcher Tabs ── */}
+          <div className="ar-tabs-nav">
           <button
             className={`ar-tab-btn ${activeTab === 'magic_mirror' ? 'active' : ''}`}
             onClick={() => setActiveTab('magic_mirror')}
@@ -1011,16 +710,6 @@ export default function Avatar({ initialOutfit = null }) {
           >
             <span className="tab-icon">📱</span>
             <span>Room-Scale 3D Hologram</span>
-          </button>
-          <button
-            className={`ar-tab-btn ${activeTab === 'unity_companion' ? 'active' : ''}`}
-            onClick={() => {
-              stopCamera();
-              setActiveTab('unity_companion');
-            }}
-          >
-            <span className="tab-icon">🎮</span>
-            <span>Unity AR Engine</span>
           </button>
         </div>
       </header>
@@ -1048,14 +737,13 @@ export default function Avatar({ initialOutfit = null }) {
         <div className="ar-mirror-layout">
           {/* Main Viewport Container */}
           <div className="ar-viewport-card glass-card">
-            {/* Live Camera Video (Natively displayed beneath canvas, hardware accelerated) */}
+            {/* Hidden offscreen hardware video decoder feeding vertical sourceCanvas */}
             <video
               ref={videoRef}
               playsInline
               muted
               autoPlay
-              style={{ transform: cameraFacing === 'user' ? 'scaleX(-1)' : 'none' }}
-              className={`ar-video-feed ${cameraActive && !isDemoMode ? 'active' : ''}`}
+              className={`ar-video-feed ${cameraActive ? 'active' : ''}`}
             />
 
             {/* Canvas for Garments + HUD Overlay */}
@@ -1090,12 +778,6 @@ export default function Avatar({ initialOutfit = null }) {
                           <span>Start Live AR Camera</span>
                         </>
                       )}
-                    </button>
-                    <button
-                      className="btn btn-secondary btn-lg"
-                      onClick={startDemoMode}
-                    >
-                      <span>Simulate Runway Model (Demo Mode)</span>
                     </button>
                   </div>
                 </div>
@@ -1141,120 +823,23 @@ export default function Avatar({ initialOutfit = null }) {
             )}
           </div>
 
-          {/* Side Adjustment & Wardrobe Panel */}
+          {/* User Wardrobe Garments & Accessories Panel */}
           <aside className="ar-controls-sidebar glass-card">
-            {/* 1. Fit & Calibration */}
+            {/* 1. Active Top */}
             <div className="control-group">
-              <h3 className="control-group-title">🎯 AR Fit & Alignment</h3>
-
-              <div className="slider-item">
-                <div className="slider-label">
-                  <span>Garment Scale</span>
-                  <span className="slider-val">{Math.round(garmentScale * 100)}%</span>
-                </div>
-                <input
-                  type="range"
-                  min="0.7"
-                  max="1.35"
-                  step="0.05"
-                  value={garmentScale}
-                  onChange={(e) => setGarmentScale(parseFloat(e.target.value))}
-                />
-              </div>
-
-              <div className="slider-item">
-                <div className="slider-label">
-                  <span>Collar / Vertical Height</span>
-                  <span className="slider-val">{verticalOffset}px</span>
-                </div>
-                <input
-                  type="range"
-                  min="-60"
-                  max="60"
-                  step="2"
-                  value={verticalOffset}
-                  onChange={(e) => setVerticalOffset(parseInt(e.target.value))}
-                />
-              </div>
-
-              <div className="slider-item">
-                <div className="slider-label">
-                  <span>Garment Opacity</span>
-                  <span className="slider-val">{Math.round(garmentOpacity * 100)}%</span>
-                </div>
-                <input
-                  type="range"
-                  min="0.4"
-                  max="1.0"
-                  step="0.05"
-                  value={garmentOpacity}
-                  onChange={(e) => setGarmentOpacity(parseFloat(e.target.value))}
-                />
-              </div>
-
-              <div className="slider-item">
-                <div className="slider-label">
-                  <span>Accessory Scale</span>
-                  <span className="slider-val">{Math.round(accessoryScale * 100)}%</span>
-                </div>
-                <input
-                  type="range"
-                  min="0.7"
-                  max="1.4"
-                  step="0.05"
-                  value={accessoryScale}
-                  onChange={(e) => setAccessoryScale(parseFloat(e.target.value))}
-                />
-              </div>
-
-              <div className="slider-item">
-                <div className="slider-label">
-                  <span>Accessory Height Offset</span>
-                  <span className="slider-val">{accessoryVerticalOffset}px</span>
-                </div>
-                <input
-                  type="range"
-                  min="-40"
-                  max="40"
-                  step="2"
-                  value={accessoryVerticalOffset}
-                  onChange={(e) => setAccessoryVerticalOffset(parseInt(e.target.value))}
-                />
-              </div>
-
-              <div className="blend-mode-picker">
-                <span className="sub-label">Fabric Blend Shading:</span>
-                <div className="btn-toggle-group">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <h3 className="control-group-title" style={{ margin: 0 }}>👕 Active Top (Shirt / Jacket)</h3>
+                {selectedTop && (
                   <button
-                    className={`btn-toggle ${blendMode === 'source-over' ? 'active' : ''}`}
-                    onClick={() => setBlendMode('source-over')}
+                    className="btn btn-ghost btn-sm"
+                    style={{ fontSize: '0.72rem', padding: '2px 8px', color: '#94a3b8' }}
+                    onClick={() => setSelectedTop(null)}
                   >
-                    Standard
+                    Clear
                   </button>
-                  <button
-                    className={`btn-toggle ${blendMode === 'multiply' ? 'active' : ''}`}
-                    onClick={() => setBlendMode('multiply')}
-                  >
-                    Realistic Fabric
-                  </button>
-                </div>
+                )}
               </div>
-            </div>
-
-            {/* 2. Live Active Garments Selector */}
-            <div className="control-group">
-              <h3 className="control-group-title">👕 Active Top (Shirt / Jacket)</h3>
               <div className="garment-pills-scroll">
-                {DEFAULT_PRESETS.tops.map((top) => (
-                  <button
-                    key={top._id}
-                    className={`garment-pill-btn ${selectedTop?._id === top._id ? 'active' : ''}`}
-                    onClick={() => setSelectedTop(top)}
-                  >
-                    <span className="pill-dot" style={{ background: top.color?.primary }} />
-                    <span className="pill-name">{top.name}</span>
-                  </button>
-                ))}
                 {userItems
                   .filter((i) => i && (i.category === 'tops' || i.category === 'outerwear' || i.category === 'dresses'))
                   .map((item) => (
@@ -1267,22 +852,29 @@ export default function Avatar({ initialOutfit = null }) {
                       <span className="pill-name">{item.name}</span>
                     </button>
                   ))}
+                {userItems.filter((i) => i && (i.category === 'tops' || i.category === 'outerwear' || i.category === 'dresses')).length === 0 && (
+                  <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', margin: '4px 0' }}>
+                    No tops uploaded yet. <Link to="/upload" style={{ color: 'var(--accent-violet-light)', textDecoration: 'underline' }}>Upload one</Link>
+                  </p>
+                )}
               </div>
             </div>
 
+            {/* 2. Active Bottom */}
             <div className="control-group">
-              <h3 className="control-group-title">👖 Active Bottom (Pants / Jeans)</h3>
-              <div className="garment-pills-scroll">
-                {DEFAULT_PRESETS.bottoms.map((bot) => (
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <h3 className="control-group-title" style={{ margin: 0 }}>👖 Active Bottom (Pants / Jeans)</h3>
+                {selectedBottom && (
                   <button
-                    key={bot._id}
-                    className={`garment-pill-btn ${selectedBottom?._id === bot._id ? 'active' : ''}`}
-                    onClick={() => setSelectedBottom(bot)}
+                    className="btn btn-ghost btn-sm"
+                    style={{ fontSize: '0.72rem', padding: '2px 8px', color: '#94a3b8' }}
+                    onClick={() => setSelectedBottom(null)}
                   >
-                    <span className="pill-dot" style={{ background: bot.color?.primary }} />
-                    <span className="pill-name">{bot.name}</span>
+                    Clear
                   </button>
-                ))}
+                )}
+              </div>
+              <div className="garment-pills-scroll">
                 {userItems
                   .filter((i) => i && i.category === 'bottoms')
                   .map((item) => (
@@ -1295,34 +887,46 @@ export default function Avatar({ initialOutfit = null }) {
                       <span className="pill-name">{item.name}</span>
                     </button>
                   ))}
+                {userItems.filter((i) => i && i.category === 'bottoms').length === 0 && (
+                  <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', margin: '4px 0' }}>
+                    No bottoms uploaded yet. <Link to="/upload" style={{ color: 'var(--accent-violet-light)', textDecoration: 'underline' }}>Upload one</Link>
+                  </p>
+                )}
               </div>
             </div>
 
-            {/* 3. AR Accessories Selector */}
+            {/* 3. AR Accessories */}
             <div className="control-group">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                <h3 className="control-group-title" style={{ margin: 0 }}>🕶️ AR Accessories (Face & Wrists)</h3>
+                <h3 className="control-group-title" style={{ margin: 0 }}>🕶️ AR Accessories</h3>
                 {selectedAccessory && (
                   <button 
                     className="btn btn-ghost btn-sm"
                     style={{ fontSize: '0.72rem', padding: '2px 8px', color: '#94a3b8' }}
                     onClick={() => setSelectedAccessory(null)}
                   >
-                    Clear (None)
+                    Clear
                   </button>
                 )}
               </div>
               <div className="garment-pills-scroll">
-                {DEFAULT_PRESETS.accessories.map((acc) => (
-                  <button
-                    key={acc._id}
-                    className={`garment-pill-btn ${selectedAccessory?._id === acc._id ? 'active' : ''}`}
-                    onClick={() => setSelectedAccessory(acc)}
-                  >
-                    <span className="pill-dot" style={{ background: acc.color?.primary }} />
-                    <span className="pill-name">{acc.name}</span>
-                  </button>
-                ))}
+                {userItems
+                  .filter((i) => i && i.category === 'accessories')
+                  .map((item) => (
+                    <button
+                      key={item._id}
+                      className={`garment-pill-btn ${selectedAccessory?._id === item._id ? 'active' : ''}`}
+                      onClick={() => setSelectedAccessory(item)}
+                    >
+                      <span className="pill-dot" style={{ background: item.color?.primary || item.dominantColors?.[0] || '#06b6d4' }} />
+                      <span className="pill-name">{item.name}</span>
+                    </button>
+                  ))}
+                {userItems.filter((i) => i && i.category === 'accessories').length === 0 && (
+                  <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', margin: '4px 0' }}>
+                    No accessories uploaded yet. <Link to="/upload" style={{ color: 'var(--accent-violet-light)', textDecoration: 'underline' }}>Upload one</Link>
+                  </p>
+                )}
               </div>
             </div>
           </aside>
@@ -1443,105 +1047,6 @@ export default function Avatar({ initialOutfit = null }) {
         </div>
       )}
 
-      {/* ══════════════════════════════════════════════════════════════════════════
-          TAB 3: UNITY AR ENGINE & 3D PIPELINE COMPANION (VR/AR SYLLABUS)
-      ══════════════════════════════════════════════════════════════════════════ */}
-      {activeTab === 'unity_companion' && (
-        <div className="ar-unity-layout">
-          <div className="unity-viewport-card glass-card">
-            <div className="unity-header-bar">
-              <div>
-                <h3 className="font-heading" style={{ margin: 0, fontSize: '1.25rem' }}>
-                  Unity AR Foundation & Blender 3D Engine
-                </h3>
-                <p style={{ margin: '4px 0 0 0', fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
-                  Active Module: <code>unity-ar/</code> • ARCore / ARKit XR Plug-in Pipeline
-                </p>
-              </div>
-              <div className="unity-badge-row">
-                <span className="unity-badge" style={{ borderColor: '#00f0ff', color: '#00f0ff' }}>AR Foundation 5.x</span>
-                <span className="unity-badge" style={{ borderColor: '#10b981', color: '#10b981' }}>Universal RP</span>
-                <span className="unity-badge">Face Tracking API</span>
-              </div>
-            </div>
-
-            {/* Interactive 3D Turntable Preview Box */}
-            <div className="unity-stage-container">
-              <model-viewer
-                src={selectedModel}
-                camera-controls
-                auto-rotate
-                shadow-intensity="1.8"
-                environment-image="neutral"
-                exposure="1.2"
-                alt="Unity 3D Asset Preview"
-                style={{ width: '100%', height: '100%' }}
-              />
-            </div>
-
-            {/* Architecture Telemetry & Bridge Status */}
-            <div className="unity-code-snippet">
-              {`// C# WebBridge Message Dispatcher (unity-ar/Assets/Scripts/WebBridge.cs)
-[DllImport("__Internal")]
-private static extern void OnZyntraItemEquipped(string itemId, string category);
-
-public void EquipItem(string itemId) {
-    AccessoryManager.Instance?.EquipAccessory(itemId);
-    Debug.Log("[Unity AR] Equipped 3D Anchor: " + itemId);
-}`}
-            </div>
-          </div>
-
-          {/* Unity AR Project Control Sidebar */}
-          <aside className="ar-3d-sidebar glass-card">
-            <div className="control-group">
-              <h3 className="control-group-title">🎮 3D Prefabs & Asset Swap</h3>
-              <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: 12 }}>
-                Select an accessory to test real-time PBR material rendering and coordinate anchoring:
-              </p>
-              <div className="model-choice-list">
-                {[
-                  { label: "🕶️ Aviator Sunglasses (Face Anchor)", path: '/models/sunglasses.glb' },
-                  { label: "🧢 Streetwear Cap (Head Anchor)", path: '/models/cap.glb' },
-                  { label: "⌚ Chronograph Watch (Wrist Anchor)", path: '/models/watch.glb' },
-                  { label: "👕 Runway Cyberpunk Tee (Torso)", path: '/models/male_tshirt_template.glb' }
-                ].map((item) => (
-                  <button
-                    key={item.path}
-                    className={`model-select-btn ${selectedModel === item.path ? 'active' : ''}`}
-                    onClick={() => {
-                      setSelectedModel(item.path);
-                      success(`Unity WebBridge: EquipItem -> ${item.label.split(' ')[1]}`);
-                    }}
-                  >
-                    <span>{item.label}</span>
-                    {selectedModel === item.path && <span className="check-mark">✓</span>}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="control-group">
-              <h3 className="control-group-title">📦 Academic Exam Deliverables</h3>
-              <div className="ar-guide-box">
-                <div className="guide-step">
-                  <span className="step-num">1</span>
-                  <p><strong>40-Mark Internal:</strong> Blender <code>.blend</code> models, UV textures, and Unity project hierarchy under <code>unity-ar/</code>.</p>
-                </div>
-                <div className="guide-step">
-                  <span className="step-num">2</span>
-                  <p><strong>100-Mark Sem-End:</strong> Live AR Face & Pose tracking on Android APK + WebAR fallbacks with PBR shaders.</p>
-                </div>
-                <div className="guide-step">
-                  <span className="step-num">3</span>
-                  <p><strong>Viva Q&A:</strong> 25 verified academic defense answers in <code>VRAR_PROJECT_REPORT.md</code>.</p>
-                </div>
-              </div>
-            </div>
-          </aside>
-        </div>
-      )}
-
       {/* ── Desktop-to-Mobile QR Code Modal ── */}
       {showQrModal && (
         <div className="modal-overlay animate-fade-in" onClick={() => setShowQrModal(false)}>
@@ -1595,6 +1100,7 @@ public void EquipItem(string itemId) {
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }

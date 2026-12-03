@@ -36,6 +36,7 @@ from pydantic import BaseModel
 from typing import List, Optional
 import hashlib
 import urllib.request
+import re
 
 app = FastAPI(title="Zyntra Closet AI Service")
 
@@ -183,43 +184,64 @@ async def api_analyze_clothing(
                     detected_item = text_to_cat[best_text]
                     print(f"[CLIP Classify] best_text='{best_text}' => detected_item='{detected_item}'")
 
-                # 5. CLIP-based name validation — multi-candidate (robust, no hardcoded keywords)
-                # Adds user's name to the full garment prompt pool and checks that it scores
-                # at least 50% of the best-matching prompt for the detected garment type.
-                # "Blue pant" for a shirt image: shirt prompts dominate → name_prob far below threshold → REJECT
-                # "Blue Oxford Shirt" for a shirt image: name scores near/above shirt prompts → ACCEPT
+                # 5. Garment name validation — synonym + CLIP semantic validation
                 if item_name.strip() and detected_item != "item":
                     try:
-                        name_prompt = f"a photo of {item_name.strip()}"
-                        # Prepend user's name to the full garment prompt list
-                        all_val_texts = [name_prompt] + flat_texts
-                        val_inputs = processor(
-                            text=all_val_texts,
-                            images=pil_img,
-                            return_tensors="pt",
-                            padding=True
-                        )
-                        with torch.no_grad():
-                            val_outputs = model(**val_inputs)
-                            val_probs = val_outputs.logits_per_image.softmax(dim=1)[0]
+                        name_clean = item_name.strip()
+                        name_words = set(re.findall(r"[a-z0-9]+", name_clean.lower()))
 
-                        name_prob = val_probs[0].item()
+                        category_synonyms = {
+                            "shirt": {"shirt", "shirts", "top", "tops", "blouse", "polo", "oxford", "flannel", "overshirt", "shacket", "sweater", "pullover", "henley", "kurta", "tshirt", "tee"},
+                            "tshirt": {"tshirt", "tee", "tees", "t", "shirt", "shirts", "top", "tops", "polo", "hoodie", "sweatshirt", "jersey"},
+                            "pant": {"pant", "pants", "trouser", "trousers", "jean", "jeans", "denim", "chino", "chinos", "jogger", "joggers", "sweatpant", "sweatpants", "cargo", "cargos", "bottom", "bottoms", "slacks"},
+                            "shorts": {"short", "shorts", "bermuda", "bottom", "bottoms"},
+                            "skirt": {"skirt", "skirts", "bottom", "bottoms"},
+                            "shoe": {"shoe", "shoes", "sneaker", "sneakers", "boot", "boots", "footwear", "trainer", "trainers", "loafer", "loafers", "sandal", "sandals", "heel", "heels", "kicks"},
+                            "jacket": {"jacket", "jackets", "coat", "coats", "blazer", "blazers", "outerwear", "hoodie", "hoodies", "cardigan", "parka", "trench", "bomber", "windbreaker", "overshirt", "shacket", "shirt"},
+                            "watch": {"watch", "watches", "wristwatch", "timepiece", "chronograph", "accessory", "accessories"},
+                            "accessory": {"accessory", "accessories", "belt", "sunglasses", "glasses", "hat", "cap", "bag", "backpack", "tote", "scarf", "chain", "necklace", "beanie"},
+                        }
 
-                        # Find best probability among all prompts for the detected garment category
-                        detected_prompts = labels_map.get(detected_item, [])
-                        detected_probs = [
-                            val_probs[all_val_texts.index(p)].item()
-                            for p in detected_prompts if p in all_val_texts
-                        ]
-                        best_detected_prob = max(detected_probs) if detected_probs else 0.0
+                        detected_syns = category_synonyms.get(detected_item, set())
+                        # Check if name explicitly names a conflicting garment category (without any matching synonym)
+                        conflicting_words = set()
+                        for cat_key, syns in category_synonyms.items():
+                            if cat_key != detected_item:
+                                conflicting_words |= (syns - detected_syns)
 
-                        # Valid if user's name achieves at least 50% of the detected garment's best score.
-                        # "Blue pant" for shirt:  name~0.01 vs shirt_best~0.15 → 0.01/0.15=0.07 < 0.50 → REJECT
-                        # "Blue Oxford Shirt":    name~0.14 vs shirt_best~0.15 → 0.14/0.15=0.93 >= 0.50 → ACCEPT
-                        # "Cartoon Network" pant: name~0.005 vs pant_best~0.12 → 0.005/0.12=0.04 < 0.50 → REJECT
-                        ratio = (name_prob / best_detected_prob) if best_detected_prob > 0 else 0.0
-                        name_is_valid = ratio >= 0.50
-                        print(f"[CLIP Name Validation] name='{item_name}', name_prob={name_prob:.4f}, best_detected={best_detected_prob:.4f}, ratio={ratio:.2f}, valid={name_is_valid}")
+                        has_matching_word = bool(name_words & detected_syns)
+                        has_conflicting_word = bool(name_words & conflicting_words)
+
+                        if has_matching_word:
+                            name_is_valid = True
+                            print(f"[CLIP Name Validation] name='{item_name}' matched synonym for '{detected_item}' -> ACCEPT")
+                        elif has_conflicting_word:
+                            name_is_valid = False
+                            print(f"[CLIP Name Validation] name='{item_name}' matched conflicting category for '{detected_item}' -> REJECT")
+                        else:
+                            # Test both article variants in CLIP to avoid grammar penalty ("a photo of a X" vs "a photo of X")
+                            name_prompts = [f"a photo of {name_clean}", f"a photo of a {name_clean}"]
+                            all_val_texts = name_prompts + flat_texts
+                            val_inputs = processor(
+                                text=all_val_texts,
+                                images=pil_img,
+                                return_tensors="pt",
+                                padding=True
+                            )
+                            with torch.no_grad():
+                                val_outputs = model(**val_inputs)
+                                logits = val_outputs.logits_per_image[0]
+
+                            name_logit = max(logits[0].item(), logits[1].item())
+                            detected_prompts = labels_map.get(detected_item, [])
+                            detected_logits = [
+                                logits[all_val_texts.index(p)].item()
+                                for p in detected_prompts if p in all_val_texts
+                            ]
+                            best_detected_logit = max(detected_logits) if detected_logits else 0.0
+                            logit_gap = best_detected_logit - name_logit
+                            name_is_valid = logit_gap <= 3.5
+                            print(f"[CLIP Name Validation] name='{item_name}', name_logit={name_logit:.2f}, best_detected={best_detected_logit:.2f}, gap={logit_gap:.2f}, valid={name_is_valid}")
                     except Exception as val_err:
                         print(f"[CLIP Name Validation] Failed, defaulting to valid: {val_err}")
                         name_is_valid = True  # Fail open — never block on AI error
