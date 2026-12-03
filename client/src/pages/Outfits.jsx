@@ -821,7 +821,9 @@ export default function Outfits() {
                           <button
                             className="btn btn-icon btn-ghost btn-trash"
                             onClick={() => {
-                              navigate('/avatar');
+                              const topObj = clothes.find(c => c._id === outfit.items.top) || null;
+                              const bottomObj = clothes.find(c => c._id === outfit.items.bottom) || null;
+                              navigate('/avatar', { state: { outfit: { top: topObj, bottom: bottomObj } } });
                             }}
                             title="Try On Model"
                           >

@@ -11,6 +11,7 @@ const FormData = require('form-data');
 const fetch = require('node-fetch');
 
 const router = express.Router();
+const AI_BASE = process.env.AI_SERVICE_URL || 'http://127.0.0.1:8000';
 
 const isDbConnected = () => mongoose.connection.readyState === 1;
 
@@ -147,7 +148,7 @@ router.post('/', auth, upload.single('image'), async (req, res) => {
         contentType: originalMime
       });
 
-      const localResponse = await fetch('http://127.0.0.1:8000/remove-bg', {
+      const localResponse = await fetch(`${AI_BASE}/remove-bg`, {
         method: 'POST',
         body: localFormData.getBuffer ? localFormData.getBuffer() : localFormData,
         headers: localFormData.getHeaders ? localFormData.getHeaders() : undefined,
@@ -257,7 +258,7 @@ router.post('/', auth, upload.single('image'), async (req, res) => {
       formData.append('category', category || 'tops');
       formData.append('item_name', name || '');  // Send name for CLIP semantic validation
 
-      const aiResponse = await fetch('http://127.0.0.1:8000/analyze-clothing', {
+      const aiResponse = await fetch(`${AI_BASE}/analyze-clothing`, {
         method: 'POST',
         body: formData.getBuffer(),
         headers: formData.getHeaders(),
@@ -603,7 +604,7 @@ router.post('/tryon', auth, upload.fields([
       tempModelPath = modelFile.path;
     }
 
-    const aiResponse = await fetch('http://localhost:8000/virtual-tryon', {
+    const aiResponse = await fetch(`${AI_BASE}/virtual-tryon`, {
       method: 'POST',
       body: formData,
       headers: formData.getHeaders(),

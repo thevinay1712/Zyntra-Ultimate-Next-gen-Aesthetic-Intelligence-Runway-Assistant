@@ -343,7 +343,7 @@ def api_get_avatars():
             "id":        a["id"],
             "label":     a["label"],
             "gender":    a["gender"],
-            "thumbUrl":  f"http://localhost:8000/avatars/{a['id']}/thumb",
+            "thumbUrl":  f"/avatars/{a['id']}/thumb",
         })
     return JSONResponse(content={"avatars": avatars})
 
@@ -458,4 +458,4 @@ def api_get_tryon_status(job_id: str):
 
 
 if __name__ == "__main__":
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
+    uvicorn.run("main:app", host="0.0.0.0", port=int(os.environ.get("PORT", 8001)), reload=True)
