@@ -85,6 +85,6 @@ export const tryOnAPI = {
 };
 
 // AI Service base (for avatar thumbnails, etc.)
-export const AI_BASE = `http://${typeof window !== 'undefined' ? window.location.hostname : 'localhost'}:8000`;
+export const AI_BASE = import.meta.env.VITE_AI_URL || `http://${typeof window !== 'undefined' ? window.location.hostname : 'localhost'}:8001`;
 
 export default api;

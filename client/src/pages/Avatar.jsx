@@ -309,9 +309,7 @@ export default function Avatar({ initialOutfit = null }) {
   const [blendMode, setBlendMode] = useState('source-over'); // 'source-over' | 'multiply'
 
   // Live AR Telemetry Stats
-  const [trackingConfidence, setTrackingConfidence] = useState(0);
   const [fps, setFps] = useState(60);
-  const [isTrackingLocked, setIsTrackingLocked] = useState(false);
 
   // 3D Room-Scale Model-Viewer State
   const [selectedModel, setSelectedModel] = useState('/models/male_tshirt_template.glb');
@@ -330,17 +328,20 @@ export default function Avatar({ initialOutfit = null }) {
   const cameraInstanceRef = useRef(null);
   const poseInstanceRef = useRef(null);
   const frameCountRef = useRef(0);
-  const lastFpsTimeRef = useRef(performance.now());
+  const lastFpsTimeRef = useRef(0);
   const animationFrameRef = useRef(null);
   const cachedImagesRef = useRef({});
+  const onPoseResultsRef = useRef(null);
+  const isDemoModeRef = useRef(false);
+  const cameraFacingRef = useRef('user');
 
   // ── Auto-sync LAN IP & Mobile QR Auth Handoff ──
   useEffect(() => {
     // 1. Mobile Scan Auth Handoff (auto-login on mobile if token passed in QR URL)
     const params = new URLSearchParams(window.location.search);
     const passedToken = params.get('auth_token');
-    if (passedToken && !localStorage.getItem('token')) {
-      localStorage.setItem('token', passedToken);
+    if (passedToken && !localStorage.getItem('zyntra_token')) {
+      localStorage.setItem('zyntra_token', passedToken);
       window.location.replace(window.location.pathname);
       return;
     }
@@ -416,10 +417,12 @@ export default function Avatar({ initialOutfit = null }) {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    // Calculate real-time FPS
+    // Calculate real-time FPS without triggering 60fps React state churn
     frameCountRef.current += 1;
     const now = performance.now();
-    if (now - lastFpsTimeRef.current >= 1000) {
+    if (lastFpsTimeRef.current === 0) {
+      lastFpsTimeRef.current = now;
+    } else if (now - lastFpsTimeRef.current >= 1000) {
       setFps(frameCountRef.current);
       frameCountRef.current = 0;
       lastFpsTimeRef.current = now;
@@ -432,12 +435,33 @@ export default function Avatar({ initialOutfit = null }) {
     // Clear overlay canvas so the live <video> element shines through underneath
     ctx.clearRect(0, 0, width, height);
 
+    // In Demo Simulator Mode, draw the virtual runway stage behind the landmarks & garments
+    if (isDemoModeRef.current) {
+      const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
+      bgGrad.addColorStop(0, '#0a0d17');
+      bgGrad.addColorStop(0.5, '#121829');
+      bgGrad.addColorStop(1, '#05070c');
+      ctx.fillStyle = bgGrad;
+      ctx.fillRect(0, 0, width, height);
+
+      ctx.fillStyle = 'rgba(0, 240, 255, 0.04)';
+      ctx.beginPath();
+      ctx.ellipse(width / 2, height * 0.95, 380, 80, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(0, 240, 255, 0.2)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(width * 0.15, height);
+      ctx.lineTo(width * 0.35, height * 0.4);
+      ctx.moveTo(width * 0.85, height);
+      ctx.lineTo(width * 0.65, height * 0.4);
+      ctx.stroke();
+    }
+
     const landmarks = results.poseLandmarks;
 
     if (!landmarks || landmarks.length === 0) {
-      setIsTrackingLocked(false);
-      setTrackingConfidence(0);
-
       // Display Searching HUD
       ctx.fillStyle = 'rgba(12, 16, 26, 0.75)';
       ctx.fillRect(20, 20, 270, 48);
@@ -453,8 +477,6 @@ export default function Avatar({ initialOutfit = null }) {
       return;
     }
 
-    setIsTrackingLocked(true);
-
     // Landmark visibility for confidence score
     const avgScore = (
       (landmarks[11].visibility || 0.95) +
@@ -462,11 +484,11 @@ export default function Avatar({ initialOutfit = null }) {
       (landmarks[23].visibility || 0.95) +
       (landmarks[24].visibility || 0.95)
     ) / 4;
-    setTrackingConfidence(Math.round(avgScore * 100));
 
-    // In mirrored video mode (scaleX(-1)), convert normalized landmarks to Mirrored Screen Coordinates
+    // Mirror X in selfie mode or demo mode, keep unmirrored in rear camera mode
+    const shouldMirrorX = isDemoModeRef.current || cameraFacingRef.current === 'user';
     const getPt = (idx) => ({
-      x: (1 - landmarks[idx].x) * width,
+      x: (shouldMirrorX ? (1 - landmarks[idx].x) : landmarks[idx].x) * width,
       y: landmarks[idx].y * height,
       z: landmarks[idx].z || 0,
       v: landmarks[idx].visibility || 0
@@ -702,8 +724,16 @@ export default function Avatar({ initialOutfit = null }) {
     ctx.restore();
   }, [selectedTop, selectedBottom, selectedAccessory, showSkeleton, garmentScale, verticalOffset, garmentOpacity, accessoryScale, accessoryVerticalOffset, blendMode, fps, getLoadedImage]);
 
+  // Keep latest callback in ref so camera/demo loops always see garment & slider changes
+  useEffect(() => {
+    onPoseResultsRef.current = onPoseResults;
+  }, [onPoseResults]);
+
   // ── Initialize MediaPipe Pose Model & Camera ──
-  const startCamera = async () => {
+  const startCamera = async (facingOverride = null) => {
+    const activeFacing = facingOverride || cameraFacing;
+    cameraFacingRef.current = activeFacing;
+    isDemoModeRef.current = false;
     setCameraLoading(true);
     try {
       const videoElement = videoRef.current;
@@ -728,7 +758,7 @@ export default function Avatar({ initialOutfit = null }) {
         minTrackingConfidence: 0.5
       });
 
-      pose.onResults(onPoseResults);
+      pose.onResults((results) => onPoseResultsRef.current?.(results));
       poseInstanceRef.current = pose;
 
       // 2. Stream User Camera (requires Secure Context / HTTPS on mobile)
@@ -750,7 +780,7 @@ export default function Avatar({ initialOutfit = null }) {
 
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
-          facingMode: cameraFacing,
+          facingMode: activeFacing,
           width: { ideal: 1280 },
           height: { ideal: 720 }
         },
@@ -807,7 +837,9 @@ export default function Avatar({ initialOutfit = null }) {
     }
     if (animationFrameRef.current) {
       cancelAnimationFrame(animationFrameRef.current);
+      animationFrameRef.current = null;
     }
+    isDemoModeRef.current = false;
     setCameraActive(false);
     setIsDemoMode(false);
   };
@@ -818,13 +850,14 @@ export default function Avatar({ initialOutfit = null }) {
     const nextFacing = cameraFacing === 'user' ? 'environment' : 'user';
     setCameraFacing(nextFacing);
     setTimeout(() => {
-      startCamera();
+      startCamera(nextFacing);
     }, 400);
   };
 
   // ── Demo Simulator Mode (Generates Virtual Runway Avatar for Testing Without Webcam) ──
   const startDemoMode = () => {
     stopCamera();
+    isDemoModeRef.current = true;
     setIsDemoMode(true);
     setCameraActive(true);
 
@@ -835,35 +868,10 @@ export default function Avatar({ initialOutfit = null }) {
 
     let tick = 0;
     const renderLoop = () => {
+      if (!isDemoModeRef.current) return;
       tick += 0.04;
       const sway = Math.sin(tick) * 0.08;
       const breathe = Math.sin(tick * 1.5) * 0.015;
-
-      // Draw custom runway stage background for simulation
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        const bgGrad = ctx.createLinearGradient(0, 0, 0, canvas.height);
-        bgGrad.addColorStop(0, '#0a0d17');
-        bgGrad.addColorStop(0.5, '#121829');
-        bgGrad.addColorStop(1, '#05070c');
-        ctx.fillStyle = bgGrad;
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-        // Runway stage lights
-        ctx.fillStyle = 'rgba(0, 240, 255, 0.04)';
-        ctx.beginPath();
-        ctx.ellipse(canvas.width / 2, canvas.height * 0.95, 380, 80, 0, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.strokeStyle = 'rgba(0, 240, 255, 0.2)';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(canvas.width * 0.15, canvas.height);
-        ctx.lineTo(canvas.width * 0.35, canvas.height * 0.4);
-        ctx.moveTo(canvas.width * 0.85, canvas.height);
-        ctx.lineTo(canvas.width * 0.65, canvas.height * 0.4);
-        ctx.stroke();
-      }
 
       // Synthetic pose landmarks simulating a runway model walking/breathing
       const syntheticResults = {
@@ -896,7 +904,7 @@ export default function Avatar({ initialOutfit = null }) {
         ]
       };
 
-      onPoseResults(syntheticResults);
+      onPoseResultsRef.current?.(syntheticResults);
       animationFrameRef.current = requestAnimationFrame(renderLoop);
     };
 
@@ -923,8 +931,10 @@ export default function Avatar({ initialOutfit = null }) {
     // Draw video feed if live camera
     if (videoRef.current && cameraActive && !isDemoMode) {
       ctx.save();
-      ctx.translate(exportCanvas.width, 0);
-      ctx.scale(-1, 1);
+      if (cameraFacing === 'user') {
+        ctx.translate(exportCanvas.width, 0);
+        ctx.scale(-1, 1);
+      }
       ctx.drawImage(videoRef.current, 0, 0, exportCanvas.width, exportCanvas.height);
       ctx.restore();
     }
@@ -960,8 +970,10 @@ export default function Avatar({ initialOutfit = null }) {
   // Mobile AR URL (Ensures HTTPS for iOS Safari / Android Chrome WebRTC security)
   const isLocalOrigin = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
   const effectiveProtocol = !isLocalOrigin ? 'https:' : (window.location.protocol || 'https:');
-  const portStr = window.location.port ? `:${window.location.port}` : ':5173';
-  const userToken = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+  const portStr = isLocalOrigin
+    ? (window.location.port ? `:${window.location.port}` : ':5173')
+    : (window.location.port ? `:${window.location.port}` : '');
+  const userToken = typeof window !== 'undefined' ? localStorage.getItem('zyntra_token') : null;
   const mobileArUrl = `${effectiveProtocol}//${mobileIp}${portStr}/avatar${userToken ? `?auth_token=${encodeURIComponent(userToken)}` : ''}`;
 
   return (
@@ -1042,6 +1054,7 @@ export default function Avatar({ initialOutfit = null }) {
               playsInline
               muted
               autoPlay
+              style={{ transform: cameraFacing === 'user' ? 'scaleX(-1)' : 'none' }}
               className={`ar-video-feed ${cameraActive && !isDemoMode ? 'active' : ''}`}
             />
 
@@ -1063,7 +1076,7 @@ export default function Avatar({ initialOutfit = null }) {
                   <div className="ar-action-buttons">
                     <button
                       className="btn btn-primary btn-lg"
-                      onClick={startCamera}
+                      onClick={() => startCamera()}
                       disabled={cameraLoading}
                     >
                       {cameraLoading ? (
@@ -1250,7 +1263,7 @@ export default function Avatar({ initialOutfit = null }) {
                       className={`garment-pill-btn ${selectedTop?._id === item._id ? 'active' : ''}`}
                       onClick={() => setSelectedTop(item)}
                     >
-                      <span className="pill-dot" style={{ background: item.dominantColors?.[0] || '#7c3aed' }} />
+                      <span className="pill-dot" style={{ background: item.color?.primary || item.dominantColors?.[0] || '#7c3aed' }} />
                       <span className="pill-name">{item.name}</span>
                     </button>
                   ))}
@@ -1278,7 +1291,7 @@ export default function Avatar({ initialOutfit = null }) {
                       className={`garment-pill-btn ${selectedBottom?._id === item._id ? 'active' : ''}`}
                       onClick={() => setSelectedBottom(item)}
                     >
-                      <span className="pill-dot" style={{ background: item.dominantColors?.[0] || '#2563eb' }} />
+                      <span className="pill-dot" style={{ background: item.color?.primary || item.dominantColors?.[0] || '#2563eb' }} />
                       <span className="pill-name">{item.name}</span>
                     </button>
                   ))}
