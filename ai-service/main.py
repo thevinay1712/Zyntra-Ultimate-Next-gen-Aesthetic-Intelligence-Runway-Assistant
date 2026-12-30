@@ -31,6 +31,7 @@ from VirtualTryOn.vton_processor import run_local_vton, call_replicate_vton
 from tryon.avatars import AVATAR_REGISTRY, get_avatar_by_id, TRYON_RESULTS_DIR
 from tryon.category_map import map_category, is_skip_category
 from tryon.job_queue import enqueue_job, get_job
+from tryon.hologram_ai import start_ai_hologram_job, get_hologram_job
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from typing import List, Optional
@@ -477,6 +478,43 @@ def api_get_tryon_status(job_id: str):
         "result_url": job.get("result_url"),
         "error":      job.get("error"),
     })
+
+
+class HologramRequest(BaseModel):
+    gender: str = "male"
+    top_url: Optional[str] = None
+    bottom_url: Optional[str] = None
+    top_name: str = "top"
+    bottom_name: str = "bottom"
+    top_category: str = "tops"
+
+
+@app.post("/hologram/generate")
+def api_generate_hologram(req: HologramRequest):
+    """
+    Generate a real 3D textured GLB hologram using free HuggingFace ZeroGPU AI models
+    (IDM-VTON / Leffa try-on + TRELLIS 3D mesh generation).
+    """
+    if not req.top_url and not req.bottom_url:
+        raise HTTPException(status_code=400, detail="Select at least one top or bottom garment.")
+
+    job = start_ai_hologram_job(
+        gender=req.gender,
+        top_url=req.top_url,
+        bottom_url=req.bottom_url,
+        top_name=req.top_name,
+        bottom_name=req.bottom_name,
+        top_category=req.top_category,
+    )
+    return JSONResponse(content=job)
+
+
+@app.get("/hologram/{job_id}")
+def api_get_hologram_status(job_id: str):
+    job = get_hologram_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Hologram job '{job_id}' not found")
+    return JSONResponse(content=job)
 
 
 if __name__ == "__main__":

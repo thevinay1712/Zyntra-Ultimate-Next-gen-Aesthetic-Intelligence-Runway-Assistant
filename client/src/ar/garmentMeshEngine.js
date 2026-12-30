@@ -12,6 +12,9 @@ const geometryCache = new WeakMap();
 let offscreenGarmentCanvas = null;
 let offscreenAnalysisCanvas = null;
 let offscreenFgCanvas = null;
+let offscreenMaskCanvas = null;
+let offscreenLightCanvas = null;
+let offscreenClipCanvas = null;
 
 const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -393,7 +396,8 @@ function drawMeshGrid(ctx, img, screenGrid, uvGrid) {
 }
 
 /**
- * Render an articulated limb sleeve/pant-leg segment through a 3-point chain (root -> mid -> end).
+ * Render an articulated limb sleeve/pant-leg segment through a 3-point chain (root -> mid -> end),
+ * subdivided into 5 smooth cross-sections so elbows and knees bend organically without pinching.
  */
 function renderArticulatedLimb(ctx, img, rootPt, midPt, endPt, halfWRoot, halfWMid, halfWEnd, uvRect, flipU) {
   const dir1 = normalize(midPt.x - rootPt.x, midPt.y - rootPt.y);
@@ -406,71 +410,58 @@ function renderArticulatedLimb(ctx, img, rootPt, midPt, endPt, halfWRoot, halfWM
   const miterRaw = { x: perp1.x + perp2.x, y: perp1.y + perp2.y };
   const miter = normalize(miterRaw.x, miterRaw.y);
 
-  const row0 = [
-    { x: rootPt.x - perp1.x * halfWRoot, y: rootPt.y - perp1.y * halfWRoot },
-    rootPt,
-    { x: rootPt.x + perp1.x * halfWRoot, y: rootPt.y + perp1.y * halfWRoot },
+  const upperMidPt = lerpPt(rootPt, midPt, 0.5);
+  const upperMidPerp = normalize(perp1.x + miter.x, perp1.y + miter.y);
+  const halfWUpperMid = lerp(halfWRoot, halfWMid, 0.5);
+
+  const lowerMidPt = lerpPt(midPt, endPt, 0.5);
+  const lowerMidPerp = normalize(miter.x + perp2.x, miter.y + perp2.y);
+  const halfWLowerMid = lerp(halfWMid, halfWEnd, 0.5);
+
+  const makeCrossRow = (pt, perp, hw) => [
+    { x: pt.x - perp.x * hw, y: pt.y - perp.y * hw },
+    pt,
+    { x: pt.x + perp.x * hw, y: pt.y + perp.y * hw },
   ];
-  const row1 = [
-    { x: midPt.x - miter.x * halfWMid, y: midPt.y - miter.y * halfWMid },
-    midPt,
-    { x: midPt.x + miter.x * halfWMid, y: midPt.y + miter.y * halfWMid },
-  ];
-  const row2 = [
-    { x: endPt.x - perp2.x * halfWEnd, y: endPt.y - perp2.y * halfWEnd },
-    endPt,
-    { x: endPt.x + perp2.x * halfWEnd, y: endPt.y + perp2.y * halfWEnd },
-  ];
+
+  const row0 = makeCrossRow(rootPt, perp1, halfWRoot);
+  const row1 = makeCrossRow(upperMidPt, upperMidPerp, halfWUpperMid);
+  const row2 = makeCrossRow(midPt, miter, halfWMid);
+  const row3 = makeCrossRow(lowerMidPt, lowerMidPerp, halfWLowerMid);
+  const row4 = makeCrossRow(endPt, perp2, halfWEnd);
 
   // Orient perpendicular normals consistently across left/right sides
   const uLeft = flipU ? uvRect.uOuter : uvRect.uInner;
   const uRight = flipU ? uvRect.uInner : uvRect.uOuter;
   const uCenter = (uLeft + uRight) * 0.5;
 
-  // Ensure row0[0] corresponds to screen-left / uLeft relative to perp1
-  // Standardize: uInner is attached to torso side, uOuter is outer edge
-  const toOuterDot = (row0[2].x - row0[0].x) * (uvRect.outerSignX);
-  const sRow0 = toOuterDot >= 0 ? row0 : [row0[2], row0[1], row0[0]];
-  const sRow1 = toOuterDot >= 0 ? row1 : [row1[2], row1[1], row1[0]];
-  const sRow2 = toOuterDot >= 0 ? row2 : [row2[2], row2[1], row2[0]];
-
-  const screenGrid = [sRow0, sRow1, sRow2];
+  const toOuterDot = (row0[2].x - row0[0].x) * uvRect.outerSignX;
+  const orient = (r) => (toOuterDot >= 0 ? r : [r[2], r[1], r[0]]);
+  const screenGrid = [orient(row0), orient(row1), orient(row2), orient(row3), orient(row4)];
 
   let uvGrid;
   if (uvRect.axis === 'v') {
-    // Hanging sleeve or pant leg: root->mid->end runs vertically along v
-    const v0 = uvRect.vStart;
-    const v1 = lerp(uvRect.vStart, uvRect.vEnd, 0.5);
-    const v2 = uvRect.vEnd;
     const u0 = uvRect.uInner;
     const u2 = uvRect.uOuter;
     const u1 = (u0 + u2) * 0.5;
-    uvGrid = [
-      [{ u: u0, v: v0 }, { u: u1, v: v0 }, { u: u2, v: v0 }],
-      [{ u: u0, v: v1 }, { u: u1, v: v1 }, { u: u2, v: v1 }],
-      [{ u: u0, v: v2 }, { u: u1, v: v2 }, { u: u2, v: v2 }],
-    ];
+    uvGrid = [0, 0.25, 0.5, 0.75, 1].map((t) => {
+      const vt = lerp(uvRect.vStart, uvRect.vEnd, t);
+      return [{ u: u0, v: vt }, { u: u1, v: vt }, { u: u2, v: vt }];
+    });
   } else {
-    // Spread sleeve: root->mid->end runs horizontally outward along u
-    const u0 = uvRect.uInner;
-    const u1 = lerp(uvRect.uInner, uvRect.uOuter, 0.5);
-    const u2 = uvRect.uOuter;
     const vTop = uvRect.vStart;
     const vBot = uvRect.vEnd;
     const vMid = (vTop + vBot) * 0.5;
-    // Upper edge / shoulder cap maps to vTop, lower armpit edge maps to vBot
-    const edgeA = { x: sRow0[0].x - rootPt.x, y: sRow0[0].y - rootPt.y };
+    const edgeA = { x: screenGrid[0][0].x - rootPt.x, y: screenGrid[0][0].y - rootPt.y };
     const upOuter = uvRect.upOuterDir || { x: uvRect.outerSignX, y: -1 };
-    const dotUpOuter = edgeA.x * upOuter.x + edgeA.y * upOuter.y;
-    const side0IsTop = dotUpOuter >= 0;
+    const side0IsTop = (edgeA.x * upOuter.x + edgeA.y * upOuter.y) >= 0;
     const vA = side0IsTop ? vTop : vBot;
     const vB = side0IsTop ? vBot : vTop;
 
-    uvGrid = [
-      [{ u: u0, v: vA }, { u: u0, v: vMid }, { u: u0, v: vB }],
-      [{ u: u1, v: vA }, { u: u1, v: vMid }, { u: u1, v: vB }],
-      [{ u: u2, v: vA }, { u: u2, v: vMid }, { u: u2, v: vB }],
-    ];
+    uvGrid = [0, 0.25, 0.5, 0.75, 1].map((t) => {
+      const ut = lerp(uvRect.uInner, uvRect.uOuter, t);
+      return [{ u: ut, v: vA }, { u: ut, v: vMid }, { u: ut, v: vB }];
+    });
     void uCenter;
     void uLeft;
     void uRight;
@@ -597,10 +588,125 @@ export function drawDemoMannequin(ctx, pts) {
 }
 
 /**
- * Main 2.5D Fitted Outfit Renderer (Bottoms + Tops + Cylindrical Shading + Hand Occlusion)
+ * Measure actual outer human torso silhouette bounds from MediaPipe segmentationMask
+ * so garments conform to the person's true body contour instead of narrow bone centers.
  */
-export function renderFittedGarments(ctx, width, height, pts, botImg, topImg, isDemoMode) {
+function measureBodyContour(segMask, width, height, centerX, minScanX, maxScanX, yCoords) {
+  if (!segMask) return null;
+  const mw = 120;
+  const mh = 180;
+  if (!offscreenMaskCanvas) {
+    offscreenMaskCanvas = document.createElement('canvas');
+    offscreenMaskCanvas.width = mw;
+    offscreenMaskCanvas.height = mh;
+  }
+  const mCtx = offscreenMaskCanvas.getContext('2d', { willReadFrequently: true });
+  mCtx.clearRect(0, 0, mw, mh);
+  mCtx.drawImage(segMask, 0, 0, mw, mh);
+
+  let data;
+  try {
+    data = mCtx.getImageData(0, 0, mw, mh).data;
+  } catch {
+    return null;
+  }
+
+  const cx = clamp(Math.round((centerX / width) * mw), 1, mw - 2);
+  const lxMin = clamp(Math.round((minScanX / width) * mw), 0, cx - 1);
+  const rxMax = clamp(Math.round((maxScanX / width) * mw), cx + 1, mw - 1);
+
+  const scanRow = (sy) => {
+    const py = clamp(Math.round((sy / height) * mh), 0, mh - 1);
+    let leftX = cx;
+    let rightX = cx;
+    const isPerson = (px) => {
+      const i = (py * mw + px) * 4;
+      return Math.max(data[i], data[i + 3]) > 110;
+    };
+    // Walk outward from spine center to find true torso silhouette edges
+    for (let x = cx; x >= lxMin; x--) {
+      if (isPerson(x)) leftX = x;
+      else break;
+    }
+    for (let x = cx; x <= rxMax; x++) {
+      if (isPerson(x)) rightX = x;
+      else break;
+    }
+    if (rightX - leftX < 4) return null;
+    return {
+      left: (leftX / mw) * width,
+      right: ((rightX + 1) / mw) * width,
+    };
+  };
+
+  return {
+    chest: scanRow(yCoords.chestY),
+    waist: scanRow(yCoords.waistY),
+    hip: scanRow(yCoords.hipY),
+  };
+}
+
+/**
+ * Sample room ambient brightness and key-light direction from the live camera torso region
+ * so rendered clothes blend naturally into the user's lighting environment.
+ */
+function estimateRoomLighting(sourceCanvas, width, height, centerX, chestY, shoulderWidth) {
+  if (!sourceCanvas) return { ambientDarken: 0, highlightBias: 0.48 };
+  const lw = 32;
+  const lh = 48;
+  if (!offscreenLightCanvas) {
+    offscreenLightCanvas = document.createElement('canvas');
+    offscreenLightCanvas.width = lw;
+    offscreenLightCanvas.height = lh;
+  }
+  const lCtx = offscreenLightCanvas.getContext('2d', { willReadFrequently: true });
+  lCtx.drawImage(sourceCanvas, 0, 0, lw, lh);
+
+  let data;
+  try {
+    data = lCtx.getImageData(0, 0, lw, lh).data;
+  } catch {
+    return { ambientDarken: 0, highlightBias: 0.48 };
+  }
+
+  const cx = clamp(Math.round((centerX / width) * lw), 2, lw - 3);
+  const cy = clamp(Math.round((chestY / height) * lh), 2, lh - 3);
+  const span = clamp(Math.round((shoulderWidth * 0.35 / width) * lw), 2, 10);
+
+  const lumaAt = (x, y) => {
+    const i = (clamp(y, 0, lh - 1) * lw + clamp(x, 0, lw - 1)) * 4;
+    return (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]) / 255;
+  };
+
+  let leftSum = 0;
+  let rightSum = 0;
+  let count = 0;
+  for (let dy = -2; dy <= 2; dy++) {
+    for (let dx = 1; dx <= span; dx++) {
+      leftSum += lumaAt(cx - dx, cy + dy);
+      rightSum += lumaAt(cx + dx, cy + dy);
+      count++;
+    }
+  }
+  const leftLuma = leftSum / Math.max(1, count);
+  const rightLuma = rightSum / Math.max(1, count);
+  const avgLuma = (leftLuma + rightLuma) * 0.5;
+  const dirShift = clamp((rightLuma - leftLuma) * 0.9, -0.22, 0.22);
+
+  return {
+    ambientDarken: clamp((0.68 - avgLuma) * 0.42, 0, 0.28),
+    highlightBias: clamp(0.5 + dirShift, 0.25, 0.75),
+  };
+}
+
+/**
+ * Main 2.5D Fitted Outfit Renderer (Silhouette-Calibrated Torso + Articulated Limbs + Room Lighting)
+ */
+export function renderFittedGarments(ctx, width, height, pts, botImg, topImg, options = {}) {
   if (!botImg && !topImg) return;
+  const isDemoMode = typeof options === 'boolean' ? options : Boolean(options.isDemoMode);
+  const sourceCanvas = typeof options === 'object' ? options.sourceCanvas : null;
+  const segMask = typeof options === 'object' ? options.segMask : null;
 
   if (!offscreenGarmentCanvas) {
     offscreenGarmentCanvas = document.createElement('canvas');
@@ -636,11 +742,23 @@ export function renderFittedGarments(ctx, width, height, pts, botImg, topImg, is
   const shAxis = normalize(sRightSh.x - sLeftSh.x, sRightSh.y - sLeftSh.y);
   const hipAxis = normalize(sRightHip.x - sLeftHip.x, sRightHip.y - sLeftHip.y);
   const spAxis = normalize(hipCenter.x - shoulderCenter.x, hipCenter.y - shoulderCenter.y);
-  const effHipW = Math.max(hipWidth, shoulderWidth * 0.68);
+  const effHipW = Math.max(hipWidth, shoulderWidth * 0.72);
   const effTorsoH = Math.max(torsoHeight, shoulderWidth * 1.15);
 
+  const contour = measureBodyContour(
+    segMask, width, height,
+    shoulderCenter.x,
+    shoulderCenter.x - shoulderWidth * 0.78,
+    shoulderCenter.x + shoulderWidth * 0.78,
+    {
+      chestY: shoulderCenter.y + effTorsoH * 0.30,
+      waistY: shoulderCenter.y + effTorsoH * 0.68,
+      hipY: hipCenter.y + effTorsoH * 0.04,
+    }
+  );
+
   // Compute natural anatomical collarbone / neck anchor below chin
-  const chinEstimateY = nose.y + (shoulderCenter.y - nose.y) * 0.48;
+  const chinEstimateY = nose.y + (shoulderCenter.y - nose.y) * 0.50;
   const neckAnchor = {
     x: shoulderCenter.x - spAxis.x * (shoulderWidth * 0.11),
     y: Math.max(shoulderCenter.y - spAxis.y * (shoulderWidth * 0.11), chinEstimateY),
@@ -650,22 +768,26 @@ export function renderFittedGarments(ctx, width, height, pts, botImg, topImg, is
   if (botImg && botImg.complete && botImg.naturalWidth > 0) {
     const geo = analyzeGarmentGeometry(botImg, 'bottom');
     if (geo) {
-      const waistHalf = effHipW * 0.68;
+      const waistHalf = contour?.hip
+        ? clamp((contour.hip.right - contour.hip.left) * 0.52, effHipW * 0.58, effHipW * 0.84)
+        : effHipW * 0.72;
+      const waistMid = {
+        x: hipCenter.x - spAxis.x * (effTorsoH * 0.07),
+        y: hipCenter.y - spAxis.y * (effTorsoH * 0.07),
+      };
       const waistL = {
-        x: sLeftHip.x - hipAxis.x * (waistHalf * 0.34) - spAxis.x * (effTorsoH * 0.08),
-        y: sLeftHip.y - hipAxis.y * (waistHalf * 0.34) - spAxis.y * (effTorsoH * 0.08),
+        x: waistMid.x - hipAxis.x * waistHalf,
+        y: waistMid.y - hipAxis.y * waistHalf,
       };
       const waistR = {
-        x: sRightHip.x + hipAxis.x * (waistHalf * 0.34) - spAxis.x * (effTorsoH * 0.08),
-        y: sRightHip.y + hipAxis.y * (waistHalf * 0.34) - spAxis.y * (effTorsoH * 0.08),
+        x: waistMid.x + hipAxis.x * waistHalf,
+        y: waistMid.y + hipAxis.y * waistHalf,
       };
-      const waistMid = lerpPt(waistL, waistR, 0.5);
       const crotchPt = {
-        x: hipCenter.x + spAxis.x * (effTorsoH * 0.20),
-        y: hipCenter.y + spAxis.y * (effTorsoH * 0.20),
+        x: hipCenter.x + spAxis.x * (effTorsoH * 0.21),
+        y: hipCenter.y + spAxis.y * (effTorsoH * 0.21),
       };
 
-      // Extrapolate knees/ankles cleanly if legs are cropped out of camera frame
       const resolveLegChain = (hipPt, kneeRaw, ankRaw, sideSign) => {
         const kneeValid = (kneeRaw.v > 0.3) && (kneeRaw.y > hipPt.y + effTorsoH * 0.2);
         const knee = kneeValid
@@ -690,7 +812,6 @@ export function renderFittedGarments(ctx, width, height, pts, botImg, topImg, is
       const rightChain = resolveLegChain(sRightHip, sRightKnee, sRightAnk, 1);
 
       if (geo.isSplitLegs) {
-        // Pelvis / Waistband mesh
         const pelvisOuterL = {
           x: waistL.x + spAxis.x * (effTorsoH * 0.26),
           y: waistL.y + spAxis.y * (effTorsoH * 0.26),
@@ -709,9 +830,8 @@ export function renderFittedGarments(ctx, width, height, pts, botImg, topImg, is
         ];
         drawMeshGrid(gCtx, botImg, pScreen, pUv);
 
-        // Left & Right articulated pant legs
-        const thighHalf = effHipW * 0.31;
-        const kneeHalf = effHipW * 0.23;
+        const thighHalf = effHipW * 0.33;
+        const kneeHalf = effHipW * 0.24;
         const ankleHalf = effHipW * 0.19;
 
         const leftThighRoot = lerpPt(pelvisOuterL, crotchPt, 0.45);
@@ -730,7 +850,6 @@ export function renderFittedGarments(ctx, width, height, pts, botImg, topImg, is
           false
         );
       } else {
-        // Unified skirt / unsplit bottom mesh
         const hemL = lerpPt(leftChain.knee, leftChain.ankle, 0.15);
         const hemR = lerpPt(rightChain.knee, rightChain.ankle, 0.15);
         const hemLOuter = { x: hemL.x - hipAxis.x * effHipW * 0.25, y: hemL.y };
@@ -745,212 +864,292 @@ export function renderFittedGarments(ctx, width, height, pts, botImg, topImg, is
         ];
         drawMeshGrid(gCtx, botImg, uScreen, uUv);
       }
+
+      // Subtle waist contact shadow cast by overlapping top hem onto bottoms
+      if (topImg && topImg.complete && topImg.naturalWidth > 0) {
+        gCtx.save();
+        gCtx.globalCompositeOperation = 'source-atop';
+        const waistShadow = gCtx.createLinearGradient(
+          waistMid.x, waistMid.y - effTorsoH * 0.05,
+          waistMid.x, waistMid.y + effTorsoH * 0.16
+        );
+        waistShadow.addColorStop(0, 'rgba(0, 0, 0, 0.35)');
+        waistShadow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        gCtx.fillStyle = waistShadow;
+        gCtx.fillRect(0, 0, width, height);
+        gCtx.restore();
+      }
     }
   }
 
-  // ── 2. Render Articulated TOP (Torso + Sleeves) ─────────────────────────────
+  // ── 2. Render Articulated TOP (Torso + Z-Ordered Sleeves) ──────────────────
   if (topImg && topImg.complete && topImg.naturalWidth > 0) {
     const geo = analyzeGarmentGeometry(topImg, 'top');
     if (geo) {
-      // Shoulder seam anchors (slightly outside raw joint centers for tailored shoulder cap)
+      // Shoulder seam anchors calibrated to deltoid outer cap + trapezius slope
       const shL = {
-        x: sLeftSh.x - shAxis.x * (shoulderWidth * 0.10) - spAxis.x * (shoulderWidth * 0.07),
-        y: sLeftSh.y - shAxis.y * (shoulderWidth * 0.10) - spAxis.y * (shoulderWidth * 0.07),
+        x: sLeftSh.x - shAxis.x * (shoulderWidth * 0.16) - spAxis.x * (shoulderWidth * 0.10),
+        y: sLeftSh.y - shAxis.y * (shoulderWidth * 0.16) - spAxis.y * (shoulderWidth * 0.10),
       };
       const shR = {
-        x: sRightSh.x + shAxis.x * (shoulderWidth * 0.10) - spAxis.x * (shoulderWidth * 0.07),
-        y: sRightSh.y + shAxis.y * (shoulderWidth * 0.10) - spAxis.y * (shoulderWidth * 0.07),
+        x: sRightSh.x + shAxis.x * (shoulderWidth * 0.16) - spAxis.x * (shoulderWidth * 0.10),
+        y: sRightSh.y + shAxis.y * (shoulderWidth * 0.16) - spAxis.y * (shoulderWidth * 0.10),
       };
 
-      const colL = lerpPt(shL, neckAnchor, 0.58);
-      colL.y -= shoulderWidth * 0.025;
-      const colR = lerpPt(shR, neckAnchor, 0.58);
-      colR.y -= shoulderWidth * 0.025;
+      const colL = lerpPt(shL, neckAnchor, 0.56);
+      colL.y -= shoulderWidth * 0.03;
+      const colR = lerpPt(shR, neckAnchor, 0.56);
+      colR.y -= shoulderWidth * 0.03;
 
-      // Natural anatomical waist & hip flare
       const hemL = {
-        x: sLeftHip.x - hipAxis.x * (effHipW * 0.22) + spAxis.x * (effTorsoH * 0.11),
-        y: sLeftHip.y - hipAxis.y * (effHipW * 0.22) + spAxis.y * (effTorsoH * 0.11),
+        x: sLeftHip.x - hipAxis.x * (effHipW * 0.30) + spAxis.x * (effTorsoH * 0.12),
+        y: sLeftHip.y - hipAxis.y * (effHipW * 0.30) + spAxis.y * (effTorsoH * 0.12),
       };
       const hemR = {
-        x: sRightHip.x + hipAxis.x * (effHipW * 0.22) + spAxis.x * (effTorsoH * 0.11),
-        y: sRightHip.y + hipAxis.y * (effHipW * 0.22) + spAxis.y * (effTorsoH * 0.11),
+        x: sRightHip.x + hipAxis.x * (effHipW * 0.30) + spAxis.x * (effTorsoH * 0.12),
+        y: sRightHip.y + hipAxis.y * (effHipW * 0.30) + spAxis.y * (effTorsoH * 0.12),
       };
-      const chestL = lerpPt(shL, hemL, 0.42);
-      const chestR = lerpPt(shR, hemR, 0.42);
-      // Slight chest expansion for athletic drape
-      chestL.x -= shAxis.x * (shoulderWidth * 0.02);
-      chestR.x += shAxis.x * (shoulderWidth * 0.02);
-      const waistL = lerpPt(shL, hemL, 0.72);
-      const waistR = lerpPt(shR, hemR, 0.72);
 
-      // Build 4×5 deformed torso grid
-      const makeRow = (lPt, rPt, midDrop = 0) => [
+      // Blend anatomical torso curves with measured person silhouette contour
+      let chestL = lerpPt(shL, hemL, 0.38);
+      let chestR = lerpPt(shR, hemR, 0.38);
+      chestL.x -= shAxis.x * (shoulderWidth * 0.03);
+      chestR.x += shAxis.x * (shoulderWidth * 0.03);
+
+      let waistL = lerpPt(shL, hemL, 0.72);
+      let waistR = lerpPt(shR, hemR, 0.72);
+
+      if (contour?.chest) {
+        const chestMidX = (chestL.x + chestR.x) * 0.5;
+        const measuredHalfC = clamp((contour.chest.right - contour.chest.left) * 0.52, shoulderWidth * 0.48, shoulderWidth * 0.74);
+        chestL.x = lerp(chestL.x, chestMidX - measuredHalfC, 0.65);
+        chestR.x = lerp(chestR.x, chestMidX + measuredHalfC, 0.65);
+      }
+      if (contour?.waist) {
+        const waistMidX = (waistL.x + waistR.x) * 0.5;
+        const measuredHalfW = clamp((contour.waist.right - contour.waist.left) * 0.52, shoulderWidth * 0.42, shoulderWidth * 0.68);
+        waistL.x = lerp(waistL.x, waistMidX - measuredHalfW, 0.65);
+        waistR.x = lerp(waistR.x, waistMidX + measuredHalfW, 0.65);
+      }
+
+      const makeRow7 = (lPt, rPt, midDrop = 0) => [
         lPt,
-        lerpPt(lPt, rPt, 0.25),
+        lerpPt(lPt, rPt, 0.16),
+        lerpPt(lPt, rPt, 0.34),
         { x: (lPt.x + rPt.x) * 0.5, y: (lPt.y + rPt.y) * 0.5 + midDrop },
-        lerpPt(lPt, rPt, 0.75),
+        lerpPt(lPt, rPt, 0.66),
+        lerpPt(lPt, rPt, 0.84),
         rPt,
       ];
 
-      const topRow = [shL, colL, neckAnchor, colR, shR];
-      const upperChestRow = makeRow(lerpPt(shL, chestL, 0.45), lerpPt(shR, chestR, 0.45));
-      const chestRow = makeRow(chestL, chestR);
-      const waistRow = makeRow(waistL, waistR);
-      const hemRow = makeRow(hemL, hemR);
-      const torsoScreenGrid = [topRow, upperChestRow, chestRow, waistRow, hemRow];
+      const topRow7 = [
+        shL,
+        lerpPt(shL, colL, 0.5),
+        colL,
+        neckAnchor,
+        colR,
+        lerpPt(colR, shR, 0.5),
+        shR,
+      ];
+      const upperChestRow7 = makeRow7(lerpPt(shL, chestL, 0.45), lerpPt(shR, chestR, 0.45), shoulderWidth * 0.015);
+      const chestRow7 = makeRow7(chestL, chestR, shoulderWidth * 0.02);
+      const waistRow7 = makeRow7(waistL, waistR, shoulderWidth * 0.01);
+      const hemRow7 = makeRow7(hemL, hemR, shoulderWidth * 0.015);
+      const torsoScreenGrid = [topRow7, upperChestRow7, chestRow7, waistRow7, hemRow7];
 
       const tU0 = geo.torsoLeftU;
-      const tU4 = geo.torsoRightU;
-      const tU1 = lerp(tU0, tU4, 0.25);
-      const tU2 = lerp(tU0, tU4, 0.50);
-      const tU3 = lerp(tU0, tU4, 0.75);
+      const tU6 = geo.torsoRightU;
+      const tUs = [0, 0.16, 0.34, 0.50, 0.66, 0.84, 1].map((t) => lerp(tU0, tU6, t));
 
       const tV0 = geo.vMin;
       const tColV = geo.collarV;
       const tV1 = lerp(tColV, geo.vMax, 0.18);
-      const tV2 = lerp(tColV, geo.vMax, 0.42);
+      const tV2 = lerp(tColV, geo.vMax, 0.40);
       const tV3 = lerp(tColV, geo.vMax, 0.72);
       const tV4 = geo.vMax;
 
       const torsoUvGrid = [
         [
-          { u: tU0, v: lerp(tV0, tColV, 0.45) },
-          { u: tU1, v: tV0 },
-          { u: tU2, v: tColV },
-          { u: tU3, v: tV0 },
-          { u: tU4, v: lerp(tV0, tColV, 0.45) },
+          { u: tUs[0], v: lerp(tV0, tColV, 0.55) },
+          { u: tUs[1], v: lerp(tV0, tColV, 0.20) },
+          { u: tUs[2], v: tV0 },
+          { u: tUs[3], v: tColV },
+          { u: tUs[4], v: tV0 },
+          { u: tUs[5], v: lerp(tV0, tColV, 0.20) },
+          { u: tUs[6], v: lerp(tV0, tColV, 0.55) },
         ],
-        [
-          { u: tU0, v: tV1 }, { u: tU1, v: tV1 }, { u: tU2, v: tV1 }, { u: tU3, v: tV1 }, { u: tU4, v: tV1 },
-        ],
-        [
-          { u: tU0, v: tV2 }, { u: tU1, v: tV2 }, { u: tU2, v: tV2 }, { u: tU3, v: tV2 }, { u: tU4, v: tV2 },
-        ],
-        [
-          { u: tU0, v: tV3 }, { u: tU1, v: tV3 }, { u: tU2, v: tV3 }, { u: tU3, v: tV3 }, { u: tU4, v: tV3 },
-        ],
-        [
-          { u: tU0, v: tV4 }, { u: tU1, v: tV4 }, { u: tU2, v: tV4 }, { u: tU3, v: tV4 }, { u: tU4, v: tV4 },
-        ],
+        tUs.map((u) => ({ u, v: tV1 })),
+        tUs.map((u) => ({ u, v: tV2 })),
+        tUs.map((u) => ({ u, v: tV3 })),
+        tUs.map((u) => ({ u, v: tV4 })),
       ];
 
-      // 2a. Render articulated SLEEVES attached cleanly to shoulder joints
-      if (geo.hasSleeves) {
+      // Prepare left & right sleeve draw callbacks so we can depth-order sleeves behind or in front of torso
+      const drawSleeveSide = (side) => {
+        if (!geo.hasSleeves) return;
         const isShortSleeve = (geo.sleeveMode === 'hanging' && (geo.sleeveEndV - geo.vMin) < 0.48) ||
           (geo.sleeveMode === 'spread' && (geo.torsoLeftU - geo.uMin) < 0.18);
 
-        const resolveArm = (shJoint, elbRaw, wriRaw, sideSign) => {
-          const elbValid = elbRaw.v > 0.25;
-          const elb = elbValid
-            ? elbRaw
-            : {
-                x: shJoint.x + spAxis.x * (shoulderWidth * 0.72) + shAxis.x * (sideSign * shoulderWidth * 0.22),
-                y: shJoint.y + spAxis.y * (shoulderWidth * 0.72) + shAxis.y * (sideSign * shoulderWidth * 0.22),
-              };
-          const armDir = normalize(elb.x - shJoint.x, elb.y - shJoint.y);
-          const upperLen = dist(shJoint, elb);
-          const wriValid = elbValid && wriRaw.v > 0.25;
-          const wri = wriValid
-            ? wriRaw
-            : {
-                x: elb.x + armDir.x * upperLen * 0.92,
-                y: elb.y + armDir.y * upperLen * 0.92,
-              };
+        const isLeft = side === 'left';
+        const shJoint = isLeft ? sLeftSh : sRightSh;
+        const elbRaw = isLeft ? sLeftElb : sRightElb;
+        const wriRaw = isLeft ? sLeftWri : sRightWri;
+        const sideSign = isLeft ? -1 : 1;
 
-          if (isShortSleeve) {
-            const shortEnd = lerpPt(shJoint, elb, 0.75);
-            return {
-              root: shJoint,
-              mid: lerpPt(shJoint, shortEnd, 0.5),
-              end: shortEnd,
+        const elbValid = elbRaw.v > 0.25;
+        const elb = elbValid
+          ? elbRaw
+          : {
+              x: shJoint.x + spAxis.x * (shoulderWidth * 0.65) + shAxis.x * (sideSign * shoulderWidth * 0.18),
+              y: shJoint.y + spAxis.y * (shoulderWidth * 0.65) + shAxis.y * (sideSign * shoulderWidth * 0.18),
             };
-          }
-          // Stop long sleeve nicely at wrist cuff (not covering hand)
-          return {
-            root: shJoint,
-            mid: elb,
-            end: lerpPt(elb, wri, 0.92),
-          };
-        };
+        const armDir = normalize(elb.x - shJoint.x, elb.y - shJoint.y);
+        const upperLen = dist(shJoint, elb);
+        const wriValid = elbValid && wriRaw.v > 0.25;
+        const wri = wriValid
+          ? wriRaw
+          : {
+              x: elb.x + armDir.x * upperLen * 0.90,
+              y: elb.y + armDir.y * upperLen * 0.90,
+            };
 
-        const leftArm = resolveArm(sLeftSh, sLeftElb, sLeftWri, -1);
-        const rightArm = resolveArm(sRightSh, sRightElb, sRightWri, 1);
-
-        const armRootHalf = shoulderWidth * 0.145;
-        const armMidHalf = shoulderWidth * 0.12;
-        const armEndHalf = shoulderWidth * (isShortSleeve ? 0.12 : 0.10);
+        const arm = isShortSleeve
+          ? {
+              root: shJoint,
+              mid: lerpPt(shJoint, elb, 0.38),
+              end: lerpPt(shJoint, elb, 0.74),
+            }
+          : {
+              root: shJoint,
+              mid: elb,
+              end: lerpPt(elb, wri, 0.92),
+            };
 
         const sleeveAxis = geo.sleeveMode === 'spread' ? 'u' : 'v';
-        const sVStart = geo.sleeveMode === 'spread' ? geo.vMin : lerp(geo.vMin, geo.armpitV, 0.25);
+        const sVStart = geo.sleeveMode === 'spread' ? geo.vMin : lerp(geo.vMin, geo.armpitV, 0.22);
         const sVEnd = geo.sleeveEndV;
-        const leftUpOuter = normalize(-shAxis.x - spAxis.x, -shAxis.y - spAxis.y);
-        const rightUpOuter = normalize(shAxis.x - spAxis.x, shAxis.y - spAxis.y);
+        const upOuter = isLeft
+          ? normalize(-shAxis.x - spAxis.x, -shAxis.y - spAxis.y)
+          : normalize(shAxis.x - spAxis.x, shAxis.y - spAxis.y);
 
         renderArticulatedLimb(
-          gCtx, topImg, leftArm.root, leftArm.mid, leftArm.end,
-          armRootHalf, armMidHalf, armEndHalf,
-          { axis: sleeveAxis, uInner: geo.torsoLeftU, uOuter: geo.uMin, vStart: sVStart, vEnd: sVEnd, outerSignX: -1, upOuterDir: leftUpOuter },
-          true
+          gCtx, topImg, arm.root, arm.mid, arm.end,
+          shoulderWidth * 0.155,
+          shoulderWidth * 0.13,
+          shoulderWidth * (isShortSleeve ? 0.13 : 0.105),
+          {
+            axis: sleeveAxis,
+            uInner: isLeft ? geo.torsoLeftU : geo.torsoRightU,
+            uOuter: isLeft ? geo.uMin : geo.uMax,
+            vStart: sVStart,
+            vEnd: sVEnd,
+            outerSignX: sideSign,
+            upOuterDir: upOuter,
+          },
+          isLeft
         );
-        renderArticulatedLimb(
-          gCtx, topImg, rightArm.root, rightArm.mid, rightArm.end,
-          armRootHalf, armMidHalf, armEndHalf,
-          { axis: sleeveAxis, uInner: geo.torsoRightU, uOuter: geo.uMax, vStart: sVStart, vEnd: sVEnd, outerSignX: 1, upOuterDir: rightUpOuter },
-          false
-        );
-      }
+      };
 
-      // 2b. Render TORSO over sleeve shoulder seams for crisp overlap
+      const torsoAvgZ = ((lShoulder.z || 0) + (rShoulder.z || 0)) * 0.5;
+      const leftArmInFront = !isDemoMode && sLeftWri.v > 0.4 && (sLeftWri.z || 0) < torsoAvgZ - 0.14;
+      const rightArmInFront = !isDemoMode && sRightWri.v > 0.4 && (sRightWri.z || 0) < torsoAvgZ - 0.14;
+
+      if (!leftArmInFront) drawSleeveSide('left');
+      if (!rightArmInFront) drawSleeveSide('right');
+
+      // Render subdivided 6×6 torso mesh
       drawMeshGrid(gCtx, topImg, torsoScreenGrid, torsoUvGrid);
 
-      // Soft anatomical neckline + underarm crease contours clipped to top silhouette
+      // Draw arms raised forward in front of torso AFTER torso mesh
+      if (leftArmInFront) drawSleeveSide('left');
+      if (rightArmInFront) drawSleeveSide('right');
+
+      // Inner collar & underarm depth contours clipped to top silhouette
       gCtx.save();
       gCtx.globalCompositeOperation = 'source-atop';
       const neckGrad = gCtx.createRadialGradient(
         neckAnchor.x, neckAnchor.y - shoulderWidth * 0.03, shoulderWidth * 0.03,
-        neckAnchor.x, neckAnchor.y + shoulderWidth * 0.08, shoulderWidth * 0.25
+        neckAnchor.x, neckAnchor.y + shoulderWidth * 0.09, shoulderWidth * 0.26
       );
-      neckGrad.addColorStop(0, 'rgba(0, 0, 0, 0.34)');
+      neckGrad.addColorStop(0, 'rgba(0, 0, 0, 0.36)');
       neckGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
       gCtx.fillStyle = neckGrad;
       gCtx.beginPath();
-      gCtx.arc(neckAnchor.x, neckAnchor.y + shoulderWidth * 0.02, shoulderWidth * 0.25, 0, Math.PI * 2);
+      gCtx.arc(neckAnchor.x, neckAnchor.y + shoulderWidth * 0.02, shoulderWidth * 0.26, 0, Math.PI * 2);
       gCtx.fill();
 
       const drawCrease = (pt, rad) => {
         const cGrad = gCtx.createRadialGradient(pt.x, pt.y, rad * 0.1, pt.x, pt.y, rad);
-        cGrad.addColorStop(0, 'rgba(0, 0, 0, 0.2)');
+        cGrad.addColorStop(0, 'rgba(0, 0, 0, 0.22)');
         cGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
         gCtx.fillStyle = cGrad;
         gCtx.beginPath();
         gCtx.arc(pt.x, pt.y, rad, 0, Math.PI * 2);
         gCtx.fill();
       };
-      drawCrease(chestL, shoulderWidth * 0.14);
-      drawCrease(chestR, shoulderWidth * 0.14);
+      drawCrease(chestL, shoulderWidth * 0.15);
+      drawCrease(chestR, shoulderWidth * 0.15);
       gCtx.restore();
     }
   }
 
-  // ── 3. Apply 2.5D Cylindrical Wrap Lighting onto Garment Silhouette ─────────
+  // ── 3. Room-Matched 2.5D Cylindrical Wrap Lighting ─────────────────────────
+  const roomLight = estimateRoomLighting(
+    sourceCanvas, width, height,
+    shoulderCenter.x,
+    shoulderCenter.y + effTorsoH * 0.35,
+    shoulderWidth
+  );
+  const yawShift = clamp((lShoulder.z - rShoulder.z) * 0.45, -0.18, 0.18);
+  const highlightStop = clamp(roomLight.highlightBias + yawShift, 0.22, 0.78);
+
   gCtx.save();
   gCtx.globalCompositeOperation = 'source-atop';
-  const yawShift = clamp((lShoulder.z - rShoulder.z) * 0.5, -0.25, 0.25);
+  if (roomLight.ambientDarken > 0.02) {
+    gCtx.fillStyle = `rgba(10, 12, 18, ${roomLight.ambientDarken.toFixed(3)})`;
+    gCtx.fillRect(0, 0, width, height);
+  }
   const cylGrad = gCtx.createLinearGradient(
-    sLeftSh.x - shoulderWidth * 0.3,
+    sLeftSh.x - shoulderWidth * 0.34,
     shoulderCenter.y,
-    sRightSh.x + shoulderWidth * 0.3,
+    sRightSh.x + shoulderWidth * 0.34,
     shoulderCenter.y
   );
-  cylGrad.addColorStop(0, 'rgba(0, 0, 0, 0.28)');
-  cylGrad.addColorStop(clamp(0.48 + yawShift, 0.22, 0.78), 'rgba(255, 255, 255, 0.08)');
-  cylGrad.addColorStop(1, 'rgba(0, 0, 0, 0.28)');
+  cylGrad.addColorStop(0, 'rgba(0, 0, 0, 0.32)');
+  cylGrad.addColorStop(highlightStop, 'rgba(255, 255, 255, 0.08)');
+  cylGrad.addColorStop(1, 'rgba(0, 0, 0, 0.32)');
   gCtx.fillStyle = cylGrad;
   gCtx.fillRect(0, 0, width, height);
   gCtx.restore();
 
-  // ── 4. Fallback Foreground Hand Occlusion (when Segmentation Mask unavailable) ──
+  // ── 4. Dilated Silhouette Clipping (Prevents Garment Overhang Floating in Air) ─
+  if (!isDemoMode && segMask) {
+    if (!offscreenClipCanvas) {
+      offscreenClipCanvas = document.createElement('canvas');
+    }
+    if (offscreenClipCanvas.width !== width || offscreenClipCanvas.height !== height) {
+      offscreenClipCanvas.width = width;
+      offscreenClipCanvas.height = height;
+    }
+    const cCtx = offscreenClipCanvas.getContext('2d');
+    cCtx.clearRect(0, 0, width, height);
+    cCtx.save();
+    // Dilate mask ~7% horizontally and ~3% vertically around torso center for natural drape room
+    const anchorX = shoulderCenter.x;
+    const anchorY = (shoulderCenter.y + hipCenter.y) * 0.5;
+    cCtx.translate(anchorX, anchorY);
+    cCtx.scale(1.07, 1.03);
+    cCtx.translate(-anchorX, -anchorY);
+    cCtx.drawImage(segMask, 0, 0, width, height);
+    cCtx.restore();
+
+    gCtx.save();
+    gCtx.globalCompositeOperation = 'destination-in';
+    gCtx.drawImage(offscreenClipCanvas, 0, 0);
+    gCtx.restore();
+  }
+
+  // ── 5. Fallback Foreground Hand Occlusion (when Segmentation Mask unavailable) ──
   const frontThresholdZ = ((lShoulder.z || 0) + (rShoulder.z || 0)) * 0.5 - 0.14;
   if (!isDemoMode && !pts.hasSegmentationMask) {
     const handRadius = clamp(shoulderWidth * 0.14, 18, 48);
@@ -980,12 +1179,9 @@ export function renderFittedGarments(ctx, width, height, pts, botImg, topImg, is
     punchHand(rWrist, rElbow);
   }
 
-  // ── 5. Composite Fitted Garments onto Main Canvas with Soft Body Contact Shadow ──
+  // ── 6. Composite Seamlessly onto Camera Feed (No Sticker Outer Halo) ────────
   ctx.save();
-  ctx.globalAlpha = 0.96;
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
-  ctx.shadowBlur = 14;
-  ctx.shadowOffsetY = 5;
+  ctx.globalAlpha = 0.97;
   ctx.drawImage(offscreenGarmentCanvas, 0, 0);
   ctx.restore();
 }

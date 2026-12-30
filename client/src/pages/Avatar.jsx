@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { clothingAPI } from '../lib/api';
+import { clothingAPI, tryOnAPI } from '../lib/api';
 import { useToast } from '../context/ToastContext';
 import {
   smoothPoseLandmarks,
@@ -85,10 +85,19 @@ export default function Avatar({ initialOutfit = null }) {
   // Live AR Telemetry Stats
   const [fps, setFps] = useState(60);
 
-  // 3D Room-Scale Model-Viewer State
-  const [selectedModel, setSelectedModel] = useState('/models/male_tshirt_template.glb');
+  // 3D Room-Scale Model-Viewer State (AI IDM-VTON/Leffa + TRELLIS 3D GLB)
+  const [hologramUrl, setHologramUrl] = useState(null);
+  const [hologramPreviewUrl, setHologramPreviewUrl] = useState(null);
+  const [hologramLoading, setHologramLoading] = useState(false);
+  const [hologramProgress, setHologramProgress] = useState('');
+  const [hologramError, setHologramError] = useState(null);
+  const [hologramGender, setHologramGender] = useState('male');
   const [modelLighting, setModelLighting] = useState('neutral');
   const [showQrModal, setShowQrModal] = useState(false);
+
+  const activeHologramSrc = (!selectedTop && !selectedBottom)
+    ? `/models/${hologramGender}_base.glb`
+    : hologramUrl;
 
   // Local Wi-Fi Network IP for Mobile QR Scan
   const detectedLanIp = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
@@ -110,6 +119,99 @@ export default function Avatar({ initialOutfit = null }) {
   const onPoseResultsRef = useRef(null);
   const cameraFacingRef = useRef('user');
   const smoothedLandmarksRef = useRef(null);
+  const hologramPollRef = useRef(null);
+
+  // Trigger Free AI Hologram Pipeline (IDM-VTON/Leffa + TRELLIS) whenever Room-Scale 3D tab & outfit change
+  useEffect(() => {
+    if (activeTab !== 'room_scale_ar' || (!selectedTop && !selectedBottom)) return;
+    if (hologramPollRef.current) {
+      clearInterval(hologramPollRef.current);
+      hologramPollRef.current = null;
+    }
+
+    let cancelled = false;
+    const runGeneration = async () => {
+      await Promise.resolve();
+      if (cancelled) return;
+      setHologramLoading(true);
+      setHologramError(null);
+      setHologramProgress('Starting AI Try-On & 3D Hologram generator...');
+
+      try {
+        const res = await tryOnAPI.generateHologram({
+          gender: hologramGender,
+          topUrl: selectedTop?.imageUrl || null,
+          bottomUrl: selectedBottom?.imageUrl || null,
+          topName: selectedTop?.name || 'top',
+          bottomName: selectedBottom?.name || 'bottom',
+          topCategory: selectedTop?.category || 'tops',
+        });
+        if (cancelled) return;
+        const job = res.data;
+        if (job.status === 'completed' && job.glb_url) {
+          setHologramUrl(job.glb_url);
+          setHologramPreviewUrl(job.preview_url || null);
+          setHologramLoading(false);
+          setHologramProgress('');
+          return;
+        }
+        if (job.status === 'failed') {
+          setHologramLoading(false);
+          setHologramError(job.error || 'AI Hologram generation failed');
+          return;
+        }
+
+        const jobId = job.job_id;
+        setHologramProgress(job.progress || 'Processing...');
+
+        hologramPollRef.current = setInterval(async () => {
+          if (cancelled) return;
+          try {
+            const st = await tryOnAPI.getHologramStatus(jobId);
+            if (cancelled) return;
+            const d = st.data;
+            if (d.preview_url) setHologramPreviewUrl(d.preview_url);
+            if (d.progress) setHologramProgress(d.progress);
+
+            if (d.status === 'completed' && d.glb_url) {
+              clearInterval(hologramPollRef.current);
+              hologramPollRef.current = null;
+              setHologramUrl(d.glb_url);
+              setHologramLoading(false);
+              success('AI 3D Hologram ready!');
+            } else if (d.status === 'failed') {
+              clearInterval(hologramPollRef.current);
+              hologramPollRef.current = null;
+              setHologramLoading(false);
+              setHologramError(d.error || 'AI Hologram generation failed');
+            }
+          } catch (pollErr) {
+            if (!cancelled) {
+              clearInterval(hologramPollRef.current);
+              hologramPollRef.current = null;
+              setHologramLoading(false);
+              setHologramError(pollErr.message || 'Status polling error');
+            }
+          }
+        }, 2000);
+      } catch (err) {
+        if (!cancelled) {
+          setHologramLoading(false);
+          setHologramError(err.response?.data?.message || err.message || 'Failed to start AI Hologram');
+        }
+      }
+    };
+
+    runGeneration();
+
+    return () => {
+      cancelled = true;
+      if (hologramPollRef.current) {
+        clearInterval(hologramPollRef.current);
+        hologramPollRef.current = null;
+      }
+    };
+  }, [activeTab, selectedTop, selectedBottom, hologramGender, success]);
 
   // ── Auto-sync LAN IP & Mobile QR Auth Handoff ──
   useEffect(() => {
@@ -300,7 +402,10 @@ export default function Avatar({ initialOutfit = null }) {
     // ── 1. Render 2.5D Articulated Mesh-Warped Garments (Bottoms + Tops) ──
     const botImg = selectedBottom ? getLoadedImage(selectedBottom) : null;
     const topImg = selectedTop ? getLoadedImage(selectedTop) : null;
-    renderFittedGarments(ctx, width, height, pts, botImg, topImg, false);
+    renderFittedGarments(ctx, width, height, pts, botImg, topImg, {
+      sourceCanvas: sourceCanvasRef.current,
+      segMask: results.segmentationMask,
+    });
 
     // Composite true chin & raised foreground hands over garments cleanly using segmentationMask
     if (results.segmentationMask && sourceCanvasRef.current) {
@@ -939,38 +1044,103 @@ export default function Avatar({ initialOutfit = null }) {
       {activeTab === 'room_scale_ar' && (
         <div className="ar-roomscale-layout">
           <div className="ar-3d-card glass-card">
-            {/* Native Google Model-Viewer for WebAR (ARCore / ARKit) */}
-            <model-viewer
-              src={selectedModel}
-              ar
-              ar-modes="webxr scene-viewer quick-look"
-              camera-controls
-              auto-rotate
-              shadow-intensity="1.5"
-              shadow-softness="0.8"
-              environment-image={modelLighting}
-              exposure="1.1"
-              alt="3D Holographic Mannequin wearing Zyntra Runway Outfit"
-              style={{ width: '100%', height: '100%', minHeight: '560px' }}
-            >
-              {/* Native AR Launch Button */}
-              <button
-                slot="ar-button"
-                className="btn-place-in-ar animate-pulse-glow"
+            {/* Native Google Model-Viewer for WebXR (ARCore / ARKit) Floor-Anchored Hologram */}
+            {activeHologramSrc && (
+              <model-viewer
+                src={activeHologramSrc}
+                ar
+                ar-modes="webxr scene-viewer quick-look"
+                ar-placement="floor"
+                ar-scale="fixed"
+                camera-controls
+                auto-rotate
+                camera-orbit="0deg 78deg 2.65m"
+                camera-target="0m 0.88m 0m"
+                shadow-intensity="1.5"
+                shadow-softness="0.8"
+                environment-image={modelLighting}
+                exposure="1.15"
+                alt="3D Holographic Mannequin wearing your uploaded Zyntra outfit"
+                style={{ width: '100%', height: '100%', minHeight: '560px' }}
               >
-                <span>📱 Place Mannequin in My Room (AR)</span>
-              </button>
+                {/* Native AR Launch Button */}
+                <button
+                  slot="ar-button"
+                  className="btn-place-in-ar animate-pulse-glow"
+                >
+                  <span>📱 Place Hologram on Floor (AR)</span>
+                </button>
 
-              <div slot="ar-prompt" className="ar-prompt-hud">
-                <span>Point your phone at the floor and move slowly...</span>
+                <div slot="ar-prompt" className="ar-prompt-hud">
+                  <span>Point your phone camera at the ground to land the hologram...</span>
+                </div>
+              </model-viewer>
+            )}
+
+            {hologramLoading && (
+              <div
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '14px',
+                  padding: '1.5rem',
+                  textAlign: 'center',
+                  background: 'rgba(6, 9, 17, 0.84)',
+                  backdropFilter: 'blur(8px)',
+                  zIndex: 12,
+                }}
+              >
+                {hologramPreviewUrl && (
+                  <img
+                    src={hologramPreviewUrl}
+                    alt="AI Try-On Preview"
+                    style={{
+                      maxHeight: '240px',
+                      borderRadius: '12px',
+                      border: '1px solid rgba(0, 240, 255, 0.35)',
+                      boxShadow: '0 10px 30px rgba(0, 0, 0, 0.6)',
+                    }}
+                  />
+                )}
+                <div className="loader-spinner" style={{ width: 28, height: 28 }} />
+                <span style={{ fontSize: '0.92rem', fontWeight: 600, color: '#e2e8f0' }}>
+                  {hologramProgress || 'Generating AI 3D Hologram...'}
+                </span>
+                <span style={{ fontSize: '0.76rem', color: '#94a3b8' }}>
+                  Powered by IDM-VTON + TRELLIS AI (~45–60s first time, cached afterwards)
+                </span>
               </div>
-            </model-viewer>
+            )}
+
+            {hologramError && !hologramLoading && (
+              <div
+                style={{
+                  position: 'absolute',
+                  bottom: 72,
+                  left: 16,
+                  right: 16,
+                  padding: '10px 14px',
+                  borderRadius: '10px',
+                  background: 'rgba(127, 29, 29, 0.88)',
+                  border: '1px solid rgba(248, 113, 113, 0.45)',
+                  color: '#fecaca',
+                  fontSize: '0.82rem',
+                  zIndex: 14,
+                }}
+              >
+                ⚠️ {hologramError}
+              </div>
+            )}
 
             {/* Quick 3D HUD Top Bar */}
             <div className="ar-3d-hud-bar">
               <div className="ar-3d-badge">
                 <span className="live-dot" />
-                <span>WebXR SLAM Surface Plane Tracking Ready</span>
+                <span>WebXR Floor-Plane Hologram Ready</span>
               </div>
               <button
                 className="btn btn-secondary btn-sm"
@@ -981,29 +1151,91 @@ export default function Avatar({ initialOutfit = null }) {
             </div>
           </div>
 
-          {/* 3D Model & Lighting Options */}
+          {/* User Uploaded Garments & Lighting Options */}
           <aside className="ar-3d-sidebar glass-card">
             <div className="control-group">
-              <h3 className="control-group-title">👗 3D Garment Geometry</h3>
-              <div className="model-choice-list">
+              <h3 className="control-group-title">🧍 Hologram Model</h3>
+              <div className="lighting-preset-grid" style={{ gridTemplateColumns: '1fr 1fr' }}>
                 {[
-                  { label: "🕶️ 3D Aviator Sunglasses", path: '/models/sunglasses.glb' },
-                  { label: "🧢 3D Streetwear Snapback Cap", path: '/models/cap.glb' },
-                  { label: "⌚ 3D Luxury Chronograph Watch", path: '/models/watch.glb' },
-                  { label: "Men's Runway T-Shirt", path: '/models/male_tshirt_template.glb' },
-                  { label: "Women's Fitted Tee", path: '/models/female_tshirt_template.glb' },
-                  { label: "Men's Relaxed Jeans", path: '/models/male_jeans_template.glb' },
-                  { label: "Women's Tailored Denim", path: '/models/female_jeans_template.glb' }
-                ].map((m) => (
+                  { id: 'male', label: 'Male Mannequin' },
+                  { id: 'female', label: 'Female Mannequin' },
+                ].map((g) => (
                   <button
-                    key={m.path}
-                    className={`model-select-btn ${selectedModel === m.path ? 'active' : ''}`}
-                    onClick={() => setSelectedModel(m.path)}
+                    key={g.id}
+                    className={`lighting-btn ${hologramGender === g.id ? 'active' : ''}`}
+                    onClick={() => setHologramGender(g.id)}
                   >
-                    <span>{m.label}</span>
-                    {selectedModel === m.path && <span className="check-mark">✓</span>}
+                    {g.label}
                   </button>
                 ))}
+              </div>
+            </div>
+
+            <div className="control-group">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <h3 className="control-group-title" style={{ margin: 0 }}>👕 Hologram Top (Your Closet)</h3>
+                {selectedTop && (
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    style={{ fontSize: '0.72rem', padding: '2px 8px', color: '#94a3b8' }}
+                    onClick={() => setSelectedTop(null)}
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              <div className="garment-pills-scroll">
+                {userItems
+                  .filter((i) => i && (i.category === 'tops' || i.category === 'outerwear' || i.category === 'dresses'))
+                  .map((item) => (
+                    <button
+                      key={item._id}
+                      className={`garment-pill-btn ${selectedTop?._id === item._id ? 'active' : ''}`}
+                      onClick={() => setSelectedTop(item)}
+                    >
+                      <span className="pill-dot" style={{ background: item.color?.primary || item.dominantColors?.[0] || '#7c3aed' }} />
+                      <span className="pill-name">{item.name}</span>
+                    </button>
+                  ))}
+                {userItems.filter((i) => i && (i.category === 'tops' || i.category === 'outerwear' || i.category === 'dresses')).length === 0 && (
+                  <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', margin: '4px 0' }}>
+                    No tops uploaded yet. <Link to="/upload" style={{ color: 'var(--accent-violet-light)', textDecoration: 'underline' }}>Upload one</Link>
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="control-group">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <h3 className="control-group-title" style={{ margin: 0 }}>👖 Hologram Bottom (Your Closet)</h3>
+                {selectedBottom && (
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    style={{ fontSize: '0.72rem', padding: '2px 8px', color: '#94a3b8' }}
+                    onClick={() => setSelectedBottom(null)}
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              <div className="garment-pills-scroll">
+                {userItems
+                  .filter((i) => i && i.category === 'bottoms')
+                  .map((item) => (
+                    <button
+                      key={item._id}
+                      className={`garment-pill-btn ${selectedBottom?._id === item._id ? 'active' : ''}`}
+                      onClick={() => setSelectedBottom(item)}
+                    >
+                      <span className="pill-dot" style={{ background: item.color?.primary || item.dominantColors?.[0] || '#2563eb' }} />
+                      <span className="pill-name">{item.name}</span>
+                    </button>
+                  ))}
+                {userItems.filter((i) => i && i.category === 'bottoms').length === 0 && (
+                  <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', margin: '4px 0' }}>
+                    No bottoms uploaded yet. <Link to="/upload" style={{ color: 'var(--accent-violet-light)', textDecoration: 'underline' }}>Upload one</Link>
+                  </p>
+                )}
               </div>
             </div>
 
@@ -1031,15 +1263,15 @@ export default function Avatar({ initialOutfit = null }) {
               <div className="ar-guide-box">
                 <div className="guide-step">
                   <span className="step-num">1</span>
-                  <p>Click <strong>"Place Mannequin in My Room"</strong> on your phone (or scan the QR code).</p>
+                  <p>Pick any top or bottom from your closet, then tap <strong>"Place Hologram on Floor (AR)"</strong> on your phone.</p>
                 </div>
                 <div className="guide-step">
                   <span className="step-num">2</span>
-                  <p>Point your camera at a flat floor in your room. ARCore / ARKit will detect the plane.</p>
+                  <p>Point your phone camera at the ground. WebXR / ARKit will detect the floor and land the dressed hologram.</p>
                 </div>
                 <div className="guide-step">
                   <span className="step-num">3</span>
-                  <p>A 1:1 human-scale model appears. Walk 360° around it to inspect the fit and drape!</p>
+                  <p>Walk 360° around the life-size hologram to inspect how the garment looks from every angle!</p>
                 </div>
               </div>
             </div>

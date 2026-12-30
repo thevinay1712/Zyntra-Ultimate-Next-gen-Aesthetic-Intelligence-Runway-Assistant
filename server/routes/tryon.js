@@ -133,6 +133,57 @@ router.post('/generate', auth, async (req, res) => {
 });
 
 
+// ─── POST /api/tryon/hologram ─────────────────────────────────────────────────
+router.post('/hologram', auth, async (req, res) => {
+  try {
+    const { gender, topUrl, bottomUrl, topName, bottomName, topCategory } = req.body || {};
+    if (!topUrl && !bottomUrl) {
+      return res.status(400).json({ message: 'Select at least one top or bottom garment.' });
+    }
+
+    const aiRes = await fetch(`${AI_BASE}/hologram/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        gender: gender || 'male',
+        top_url: topUrl || null,
+        bottom_url: bottomUrl || null,
+        top_name: topName || 'top',
+        bottom_name: bottomName || 'bottom',
+        top_category: topCategory || 'tops',
+      }),
+    });
+
+    if (!aiRes.ok) {
+      const errText = await aiRes.text();
+      return res.status(502).json({ message: `AI service error: ${errText}` });
+    }
+    const data = await aiRes.json();
+    res.json(data);
+  } catch (err) {
+    console.error('[Hologram] generate error:', err);
+    res.status(500).json({ message: err.message || 'Failed to start AI hologram generation' });
+  }
+});
+
+
+// ─── GET /api/tryon/hologram/:jobId ───────────────────────────────────────────
+router.get('/hologram/:jobId', auth, async (req, res) => {
+  try {
+    const aiRes = await fetch(`${AI_BASE}/hologram/${encodeURIComponent(req.params.jobId)}`);
+    if (!aiRes.ok) {
+      const errText = await aiRes.text();
+      return res.status(aiRes.status).json({ message: errText });
+    }
+    const data = await aiRes.json();
+    res.json(data);
+  } catch (err) {
+    console.error('[Hologram] status error:', err);
+    res.status(500).json({ message: err.message || 'Failed to check hologram job status' });
+  }
+});
+
+
 // ─── GET /api/tryon/:jobId ────────────────────────────────────────────────────
 router.get('/:jobId', auth, async (req, res) => {
   try {
