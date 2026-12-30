@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect } from 'react';
+import { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import { authAPI } from '../lib/api';
 
 const AuthContext = createContext(null);
@@ -87,10 +87,39 @@ async function hashPasswordWithSHA256(password) {
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [welcomeState, setWelcomeState] = useState({ visible: false, fading: false, name: '' });
+  const welcomeTimersRef = useRef([]);
+
+  const clearWelcomeTimers = useCallback(() => {
+    welcomeTimersRef.current.forEach((id) => clearTimeout(id));
+    welcomeTimersRef.current = [];
+  }, []);
+
+  const dismissWelcome = useCallback(() => {
+    clearWelcomeTimers();
+    setWelcomeState((prev) => ({ ...prev, fading: true }));
+    const t = setTimeout(() => {
+      setWelcomeState({ visible: false, fading: false, name: '' });
+    }, 350);
+    welcomeTimersRef.current.push(t);
+  }, [clearWelcomeTimers]);
+
+  const triggerWelcome = useCallback((name) => {
+    clearWelcomeTimers();
+    setWelcomeState({ visible: true, fading: false, name: name || '' });
+    const fadeTimer = setTimeout(() => {
+      setWelcomeState((prev) => ({ ...prev, fading: true }));
+    }, 1750);
+    const hideTimer = setTimeout(() => {
+      setWelcomeState({ visible: false, fading: false, name: '' });
+    }, 2200);
+    welcomeTimersRef.current.push(fadeTimer, hideTimer);
+  }, [clearWelcomeTimers]);
 
   useEffect(() => {
     checkAuth();
-  }, []);
+    return () => clearWelcomeTimers();
+  }, [clearWelcomeTimers]);
 
   const checkAuth = async () => {
     const token = localStorage.getItem('zyntra_token');
@@ -113,6 +142,7 @@ export function AuthProvider({ children }) {
     const { data } = await authAPI.login({ email, password: hashedPassword });
     localStorage.setItem('zyntra_token', data.token);
     setUser(data.user);
+    triggerWelcome(data.user?.name);
     return data;
   };
 
@@ -125,12 +155,25 @@ export function AuthProvider({ children }) {
   };
 
   const logout = () => {
+    clearWelcomeTimers();
+    setWelcomeState({ visible: false, fading: false, name: '' });
     localStorage.removeItem('zyntra_token');
+    localStorage.removeItem('token');
     setUser(null);
   };
 
+  const deleteAccount = async (confirmation) => {
+    const { data } = await authAPI.deleteAccount(confirmation);
+    clearWelcomeTimers();
+    setWelcomeState({ visible: false, fading: false, name: '' });
+    localStorage.removeItem('zyntra_token');
+    localStorage.removeItem('token');
+    setUser(null);
+    return data;
+  };
+
   return (
-    <AuthContext.Provider value={{ user, loading, login, signup, logout }}>
+    <AuthContext.Provider value={{ user, loading, login, signup, logout, deleteAccount, welcomeState, dismissWelcome }}>
       {children}
     </AuthContext.Provider>
   );

@@ -39,6 +39,8 @@ export const authAPI = {
   signup: (data) => api.post('/auth/signup', data),
   login: (data) => api.post('/auth/login', data),
   getMe: () => api.get('/auth/me'),
+  getAccountSummary: () => api.get('/auth/account-summary'),
+  deleteAccount: (confirmation) => api.delete('/auth/account', { data: { confirmation } }),
 };
 
 // Clothing
@@ -78,10 +80,12 @@ export const imageSearchAPI = {
   search: (q, category) => api.get('/imagesearch', { params: { q, category } }),
 };
 
-// Virtual Try-On (outfit-level)
+// Virtual Try-On (outfit-level & 3D AI Hologram)
 export const tryOnAPI = {
   generate: (data) => api.post('/tryon/generate', data),
   getStatus: (jobId) => api.get(`/tryon/${jobId}`),
+  generateHologram: (data) => api.post('/tryon/hologram', data),
+  getHologramStatus: (jobId) => api.get(`/tryon/hologram/${jobId}`),
 };
 
 // AI Service base (for avatar thumbnails, etc.)

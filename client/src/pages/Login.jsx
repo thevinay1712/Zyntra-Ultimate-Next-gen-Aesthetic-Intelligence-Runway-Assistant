@@ -25,10 +25,11 @@ export default function Login() {
       await login(email, password);
       navigate('/dashboard');
     } catch (err) {
-      if (err.response?.status === 404 || err.response?.data?.message === 'No account exists') {
+      const msg = err.response?.data?.message || '';
+      if (err.response?.status === 404 || msg === 'No account exists' || msg === 'Account does not exist') {
         setNoAccountError(true);
       } else {
-        setError(err.response?.data?.message || 'Login failed. Please try again.');
+        setError(msg || 'Login failed. Please try again.');
       }
     } finally {
       setLoading(false);
@@ -109,7 +110,7 @@ export default function Login() {
               lineHeight: '1.4',
               animation: 'fadeIn 0.3s ease'
             }}>
-              No account exists, <Link to="/signup" style={{ color: 'var(--accent-violet-light)', fontWeight: 600, textDecoration: 'underline' }}>create one</Link> to refresh your styling
+              Account does not exist. <Link to="/signup" style={{ color: 'var(--accent-violet-light)', fontWeight: 600, textDecoration: 'underline' }}>Create one</Link> to get started.
             </div>
           )}
 

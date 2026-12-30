@@ -17,11 +17,19 @@ const auth = async (req, res, next) => {
       try {
         user = await User.findById(decoded.userId).maxTimeMS(2000);
       } catch (e) {
-        // DB offline / port 27017 blocked by current network
+        // DB error / port 27017 blocked: fall back to offline token session below
+        user = {
+          _id: decoded.userId || '6a17288f31b28b10f2bddb1f',
+          name: decoded.name || 'Zyntra User',
+          email: decoded.email || 'user@zyntra.com',
+          preferences: { style: 'streetwear' },
+        };
       }
-    }
 
-    if (!user) {
+      if (!user) {
+        return res.status(401).json({ message: 'Account does not exist or has been deleted' });
+      }
+    } else {
       user = {
         _id: decoded.userId || '6a17288f31b28b10f2bddb1f',
         name: decoded.name || 'Zyntra User',
