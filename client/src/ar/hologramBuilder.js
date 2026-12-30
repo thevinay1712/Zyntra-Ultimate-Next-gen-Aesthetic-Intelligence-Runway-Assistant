@@ -10,7 +10,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
-import { analyzeGarmentGeometry } from './garmentMeshEngine';
 
 const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
 const gltfLoader = new GLTFLoader();
@@ -138,30 +137,132 @@ function bleedOpaqueEdges(ctx, w, h) {
 }
 
 /**
- * Create a 512x512 front+back garment CanvasTexture from the tight garment bounding box.
+ * Strip exterior white / light-grey studio backgrounds (e.g. JPEGs or baked checkerboards)
+ * via 4-edge border flood-fill and return a tightly-cropped transparent canvas.
  */
-function createGarmentTexture(img, uMin, vMin, uMax, vMax) {
+function extractCleanGarmentCanvas(img) {
+  const maxDim = 512;
+  const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
+  const w = Math.max(16, Math.round(img.naturalWidth * scale));
+  const h = Math.max(16, Math.round(img.naturalHeight * scale));
+
+  const srcCanvas = document.createElement('canvas');
+  srcCanvas.width = w;
+  srcCanvas.height = h;
+  const sctx = srcCanvas.getContext('2d', { willReadFrequently: true });
+  sctx.drawImage(img, 0, 0, w, h);
+
+  const imgData = sctx.getImageData(0, 0, w, h);
+  const d = imgData.data;
+
+  const isBgPixel = (idx) => {
+    const a = d[idx + 3];
+    if (a < 30) return true;
+    const r = d[idx];
+    const g = d[idx + 1];
+    const b = d[idx + 2];
+    const maxC = Math.max(r, g, b);
+    const minC = Math.min(r, g, b);
+    // Catch white studio backgrounds & light grey checkerboard squares
+    return minC > 212 && (maxC - minC) < 28;
+  };
+
+  // Border flood-fill so white highlights inside the garment are preserved
+  const visited = new Uint8Array(w * h);
+  const queue = new Int32Array(w * h);
+  let head = 0;
+  let tail = 0;
+
+  const pushIfBg = (x, y) => {
+    const p = y * w + x;
+    if (visited[p]) return;
+    if (isBgPixel(p * 4)) {
+      visited[p] = 1;
+      queue[tail++] = p;
+    }
+  };
+
+  for (let x = 0; x < w; x++) {
+    pushIfBg(x, 0);
+    pushIfBg(x, h - 1);
+  }
+  for (let y = 0; y < h; y++) {
+    pushIfBg(0, y);
+    pushIfBg(w - 1, y);
+  }
+
+  while (head < tail) {
+    const p = queue[head++];
+    d[p * 4 + 3] = 0;
+    const x = p % w;
+    const y = (p - x) / w;
+    if (x > 0) pushIfBg(x - 1, y);
+    if (x + 1 < w) pushIfBg(x + 1, y);
+    if (y > 0) pushIfBg(x, y - 1);
+    if (y + 1 < h) pushIfBg(x, y + 1);
+  }
+
+  sctx.putImageData(imgData, 0, 0);
+
+  // Compute tight bounding box of remaining garment pixels
+  let minX = w;
+  let minY = h;
+  let maxX = -1;
+  let maxY = -1;
+  let opaqueCount = 0;
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (d[(y * w + x) * 4 + 3] > 30) {
+        opaqueCount++;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+
+  // Fallback if garment itself was pure white and got flood-filled
+  if (maxX <= minX || maxY <= minY || opaqueCount < w * h * 0.03) {
+    const fallbackCanvas = document.createElement('canvas');
+    fallbackCanvas.width = w;
+    fallbackCanvas.height = h;
+    fallbackCanvas.getContext('2d').drawImage(img, 0, 0, w, h);
+    return fallbackCanvas;
+  }
+
+  const cw = maxX - minX + 1;
+  const ch = maxY - minY + 1;
+  const cropped = document.createElement('canvas');
+  cropped.width = cw;
+  cropped.height = ch;
+  cropped.getContext('2d').drawImage(srcCanvas, minX, minY, cw, ch, 0, 0, cw, ch);
+  return cropped;
+}
+
+/**
+ * Create a 512x512 front+back garment CanvasTexture from the clean tightly-cropped garment.
+ */
+function createGarmentTexture(img) {
+  const cleanCanvas = extractCleanGarmentCanvas(img);
   const size = 512;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
 
-  const iw = img.naturalWidth;
-  const ih = img.naturalHeight;
-  const rx = clamp(uMin * iw, 0, iw - 2);
-  const ry = clamp(vMin * ih, 0, ih - 2);
-  const rw = clamp((uMax - uMin) * iw, 2, iw - rx);
-  const rh = clamp((vMax - vMin) * ih, 2, ih - ry);
+  const cw = cleanCanvas.width;
+  const ch = cleanCanvas.height;
 
   // Left half (0..256): Front face
-  ctx.drawImage(img, rx, ry, rw, rh, 0, 0, 256, size);
+  ctx.drawImage(cleanCanvas, 0, 0, cw, ch, 0, 0, 256, size);
 
   // Right half (256..512): Back face (mirrored & gently shaded for 360° realism)
   ctx.save();
   ctx.translate(size, 0);
   ctx.scale(-1, 1);
-  ctx.drawImage(img, rx, ry, rw, rh, 0, 0, 256, size);
+  ctx.drawImage(cleanCanvas, 0, 0, cw, ch, 0, 0, 256, size);
   ctx.restore();
 
   bleedOpaqueEdges(ctx, size, size);
@@ -305,9 +406,7 @@ export async function buildDressedHologramGLB(topItem, bottomItem, gender = 'mal
         loadItemImage(bottomItem),
       ]).then(([jeansScene, botImg]) => {
         if (!botImg || !botImg.naturalWidth) return;
-        const geo = analyzeGarmentGeometry(botImg, 'bottom');
-        if (!geo) return;
-        const tex = createGarmentTexture(botImg, geo.uMin, geo.vMin, geo.uMax, geo.vMax);
+        const tex = createGarmentTexture(botImg);
         applyPlanarClothUVsAndMaterial(jeansScene, tex);
         scene.add(jeansScene);
       })
@@ -321,9 +420,7 @@ export async function buildDressedHologramGLB(topItem, bottomItem, gender = 'mal
         loadItemImage(topItem),
       ]).then(([shirtScene, topImg]) => {
         if (!topImg || !topImg.naturalWidth) return;
-        const geo = analyzeGarmentGeometry(topImg, 'top');
-        if (!geo) return;
-        const tex = createGarmentTexture(topImg, geo.uMin, geo.vMin, geo.uMax, geo.vMax);
+        const tex = createGarmentTexture(topImg);
         applyPlanarClothUVsAndMaterial(shirtScene, tex);
         scene.add(shirtScene);
       })

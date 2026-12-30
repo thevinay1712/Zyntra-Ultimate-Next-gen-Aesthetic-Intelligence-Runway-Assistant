@@ -11,7 +11,7 @@ const FormData = require('form-data');
 const fetch = require('node-fetch');
 
 const router = express.Router();
-const AI_BASE = process.env.AI_SERVICE_URL || 'http://127.0.0.1:8000';
+const AI_BASE = process.env.AI_SERVICE_URL || 'http://127.0.0.1:8001';
 
 const isDbConnected = () => mongoose.connection.readyState === 1;
 

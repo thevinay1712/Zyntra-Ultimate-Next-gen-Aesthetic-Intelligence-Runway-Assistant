@@ -7,6 +7,7 @@ import {
   renderFittedGarments,
   restorePersonForeground
 } from '../ar/garmentMeshEngine';
+import { buildDressedHologramGLB } from '../ar/hologramBuilder';
 import './Avatar.css';
 
 // Vertical Full-Body Mirror Resolution (2:3 portrait aspect ratio)
@@ -130,6 +131,31 @@ export default function Avatar({ initialOutfit = null }) {
     }
 
     let cancelled = false;
+    const fallbackToLocalHologram = async (reason) => {
+      if (cancelled) return;
+      try {
+        setHologramProgress('Cloud AI quota reached — building local 3D Hologram...');
+        const localGlbUrl = await buildDressedHologramGLB(selectedTop, selectedBottom, hologramGender);
+        if (cancelled) {
+          URL.revokeObjectURL(localGlbUrl);
+          return;
+        }
+        setHologramUrl((prev) => {
+          if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev);
+          return localGlbUrl;
+        });
+        setHologramError(null);
+        setHologramLoading(false);
+        setHologramProgress('');
+        success('Local 3D Hologram ready!');
+      } catch (localErr) {
+        if (!cancelled) {
+          setHologramLoading(false);
+          setHologramError(reason || localErr.message || '3D Hologram generation failed');
+        }
+      }
+    };
+
     const runGeneration = async () => {
       await Promise.resolve();
       if (cancelled) return;
@@ -156,8 +182,7 @@ export default function Avatar({ initialOutfit = null }) {
           return;
         }
         if (job.status === 'failed') {
-          setHologramLoading(false);
-          setHologramError(job.error || 'AI Hologram generation failed');
+          await fallbackToLocalHologram(job.error || 'AI Hologram generation failed');
           return;
         }
 
@@ -182,22 +207,19 @@ export default function Avatar({ initialOutfit = null }) {
             } else if (d.status === 'failed') {
               clearInterval(hologramPollRef.current);
               hologramPollRef.current = null;
-              setHologramLoading(false);
-              setHologramError(d.error || 'AI Hologram generation failed');
+              await fallbackToLocalHologram(d.error || 'AI Hologram generation failed');
             }
           } catch (pollErr) {
             if (!cancelled) {
               clearInterval(hologramPollRef.current);
               hologramPollRef.current = null;
-              setHologramLoading(false);
-              setHologramError(pollErr.message || 'Status polling error');
+              await fallbackToLocalHologram(pollErr.message || 'Status polling error');
             }
           }
         }, 2000);
       } catch (err) {
         if (!cancelled) {
-          setHologramLoading(false);
-          setHologramError(err.response?.data?.message || err.message || 'Failed to start AI Hologram');
+          await fallbackToLocalHologram(err.response?.data?.message || err.message || 'Failed to start AI Hologram');
         }
       }
     };

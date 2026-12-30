@@ -1,5 +1,21 @@
+const fs = require('fs');
+const path = require('path');
+const mongoose = require('mongoose');
 const Clothing = require('../models/Clothing');
 const { colorHarmonyScore, getColorNote } = require('../utils/colorHarmony');
+
+const fallbackFilePath = path.join(__dirname, '..', 'data', 'fallback_clothing.json');
+
+function getFallbackClothes() {
+  try {
+    if (fs.existsSync(fallbackFilePath)) {
+      return JSON.parse(fs.readFileSync(fallbackFilePath, 'utf8'));
+    }
+  } catch (e) {
+    console.warn('Error reading fallback clothing for recommendations:', e.message);
+  }
+  return [];
+}
 
 /**
  * AI Recommendation Engine
@@ -10,8 +26,18 @@ const { colorHarmonyScore, getColorNote } = require('../utils/colorHarmony');
  * 4. Style variety (avoids repeating same items)
  */
 async function generateRecommendations(userId, { occasion = 'casual', season, limit = 5 }) {
-  // Fetch user's wardrobe
-  const clothes = await Clothing.find({ userId });
+  // Fetch user's wardrobe (with offline fallback when MongoDB is disconnected)
+  let clothes = null;
+  if (mongoose.connection.readyState === 1) {
+    try {
+      clothes = await Clothing.find({ userId }).maxTimeMS(2000);
+    } catch (e) {
+      clothes = null;
+    }
+  }
+  if (clothes === null) {
+    clothes = getFallbackClothes();
+  }
 
   const tops = clothes.filter((c) => c.category === 'tops');
   const bottoms = clothes.filter((c) => c.category === 'bottoms');
