@@ -1067,13 +1067,10 @@ This combination scores a remarkable ${topOutfit.score}% Style Match based on co
         // Silent update in background
         (async () => {
           try {
-            const locRes = await fetch('https://ipapi.co/json/');
-            if (!locRes.ok) return;
-            const locData = await locRes.json();
-            if (locData && locData.latitude && locData.longitude) {
-              const city = locData.city || 'Local Area';
+            const locData = await resolveIpLocation();
+            if (locData) {
               const wData = await fetchRealWeatherHelper(locData.latitude, locData.longitude);
-              const newLocal = { ...wData, city, timestamp: Date.now() };
+              const newLocal = { ...wData, city: locData.city, timestamp: Date.now() };
               setLocalWeather(newLocal);
               localStorage.setItem('zyntra_local_weather', JSON.stringify(newLocal));
             }
@@ -1362,8 +1359,10 @@ This combination scores a remarkable ${topOutfit.score}% Style Match based on co
       })();
       setLocationName(city);
 
-      // Keep localWeather updated
-      setLocalWeather({ ...wData, city, timestamp: Date.now() });
+      // Keep localWeather updated and persisted
+      const newLocal = { ...wData, city, timestamp: Date.now() };
+      setLocalWeather(newLocal);
+      localStorage.setItem('zyntra_local_weather', JSON.stringify(newLocal));
     } catch (e) {
       console.warn('Weather API failed:', e.message);
     } finally {
@@ -1371,37 +1370,78 @@ This combination scores a remarkable ${topOutfit.score}% Style Match based on co
     }
   };
 
-  const fetchWeatherByIP = async () => {
+  const resolveIpLocation = async () => {
+    const providers = [
+      async () => {
+        const res = await fetch('https://ipwho.is/');
+        if (!res.ok) throw new Error('ipwho.is failed');
+        const d = await res.json();
+        if (!d?.success || !d.latitude || !d.longitude) throw new Error('ipwho.is invalid');
+        return {
+          latitude: Number(d.latitude),
+          longitude: Number(d.longitude),
+          city: d.city || d.region || 'Local Area',
+        };
+      },
+      async () => {
+        const res = await fetch('https://get.geojs.io/v1/ip/geo.json');
+        if (!res.ok) throw new Error('geojs failed');
+        const d = await res.json();
+        if (!d?.latitude || !d?.longitude) throw new Error('geojs invalid');
+        return {
+          latitude: Number(d.latitude),
+          longitude: Number(d.longitude),
+          city: d.city || d.region || 'Local Area',
+        };
+      },
+      async () => {
+        const res = await fetch('https://ipapi.co/json/');
+        if (!res.ok) throw new Error('ipapi failed');
+        const d = await res.json();
+        if (!d?.latitude || !d?.longitude) throw new Error('ipapi invalid');
+        return {
+          latitude: Number(d.latitude),
+          longitude: Number(d.longitude),
+          city: d.city || 'Local Area',
+        };
+      },
+    ];
+
+    for (const fetchProvider of providers) {
+      try {
+        return await fetchProvider();
+      } catch {
+        // Try next geolocation provider
+      }
+    }
+    return null;
+  };
+
+  const fetchWeatherByIP = async (forceApply = false) => {
     try {
       setWeatherLoading(true);
-      const locRes = await fetch('https://ipapi.co/json/');
-      if (!locRes.ok) throw new Error('IP lookup response not OK');
-      const locData = await locRes.json();
-      
-      if (locData && locData.latitude && locData.longitude) {
-        const city = locData.city || 'Local Area';
-        const wData = await fetchRealWeatherHelper(locData.latitude, locData.longitude);
-        const newLocal = { ...wData, city, timestamp: Date.now() };
-        setLocalWeather(newLocal);
-        localStorage.setItem('zyntra_local_weather', JSON.stringify(newLocal));
-        
-        // Update active weather if no destination is currently active
-        if (!destinationWeather) {
-          setWeather(wData);
-          setLocationName(city);
-        }
-        return { success: true, city };
-      } else {
-        throw new Error('Invalid IP coordinates');
+      const locData = await resolveIpLocation();
+      if (!locData) throw new Error('All IP geolocation providers failed');
+
+      const { latitude, longitude, city } = locData;
+      const wData = await fetchRealWeatherHelper(latitude, longitude);
+      const newLocal = { ...wData, city, timestamp: Date.now() };
+      setLocalWeather(newLocal);
+      localStorage.setItem('zyntra_local_weather', JSON.stringify(newLocal));
+
+      // Update active weather if no destination is currently active or forced by Live Location click
+      if (forceApply || !destinationWeather) {
+        setWeather(wData);
+        setLocationName(city);
       }
+      return { success: true, city };
     } catch (err) {
       console.warn('IP location fetch failed, using fallback:', err.message);
-      // Safe fallback
       const fallbackData = { temp: 22, condition: 'Clear sky' };
-      setLocalWeather({ ...fallbackData, city: 'San Francisco', timestamp: Date.now() });
-      if (!destinationWeather) {
+      setLocalWeather({ ...fallbackData, city: 'Local Area', timestamp: Date.now() });
+      if (forceApply || !destinationWeather) {
         setWeather(fallbackData);
-        setLocationName('San Francisco');
+        setLocationName('Local Area');
       }
       return { success: false };
     } finally {
@@ -1460,11 +1500,48 @@ This combination scores a remarkable ${topOutfit.score}% Style Match based on co
 
   const handleFetchLiveWeather = async () => {
     setWeatherLoading(true);
-    const result = await fetchWeatherByIP();
+    setDestinationQuery('');
+    setDestinationWeather(null);
+
+    // 1. Try browser Geolocation API first for exact device coordinates
+    if (typeof navigator !== 'undefined' && navigator.geolocation) {
+      try {
+        const pos = await new Promise((resolve, reject) => {
+          navigator.geolocation.getCurrentPosition(resolve, reject, {
+            enableHighAccuracy: false,
+            timeout: 6000,
+            maximumAge: 60000,
+          });
+        });
+        const lat = pos.coords.latitude;
+        const lon = pos.coords.longitude;
+        let city = null;
+        try {
+          const revRes = await fetch(
+            `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lon}&localityLanguage=en`
+          );
+          if (revRes.ok) {
+            const rev = await revRes.json();
+            city = rev.city || rev.locality || rev.principalSubdivision || null;
+          }
+        } catch {
+          // Fallback to timezone city inside fetchRealWeather
+        }
+        await fetchRealWeather(lat, lon, city);
+        const finalCity = city || 'your current location';
+        success(`Updated live location: ${finalCity}! 📍`);
+        return;
+      } catch {
+        // Browser geolocation denied or timed out — fall through to multi-provider IP lookup
+      }
+    }
+
+    // 2. Multi-provider IP geolocation fallback (ipwho.is -> geojs.io -> ipapi.co)
+    const result = await fetchWeatherByIP(true);
     if (result && result.success) {
       success(`Refreshed home location: ${result.city}! 📍`);
     } else {
-      error('Failed to update home location.');
+      error('Failed to update live location.');
     }
   };
 
